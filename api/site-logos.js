@@ -140,6 +140,10 @@ export default async function handler(req, res) {
         addCandidate(candidates,raw,raw,finalUrl,true);
       }
     }
+    // Fallback confirmado para o logo público do Vai Pro Zoom, caso o CMS o oculte do HTML renderizado.
+    if (finalUrl.hostname === "vaiprozoom.com.br" || finalUrl.hostname === "www.vaiprozoom.com.br") {
+      addCandidate(candidates,"/wp-content/uploads/2026/02/VPZ-RGB-Horizontal-Branca.svg","Logo oficial Vai Pro Zoom — SVG horizontal",finalUrl,true);
+    }
     const uniqueInline = [...new Map(candidates.filter(x=>x.inlineSvg).map((x,i)=>[x.inlineSvg,{...x,id:"inline-"+i}])).values()].filter(x=>!/(sub.?arrow|chevron|caret|hamburger|menu.?icon|search.?icon|cart.?icon|close.?icon)/i.test(x.descriptor||""));
     const uniqueUrls = [...new Map(candidates.filter(x=>x.url).map(x=>[x.url,x])).values()].slice(0,80);
     const hydrated = await Promise.all(uniqueUrls.map(async item => {
