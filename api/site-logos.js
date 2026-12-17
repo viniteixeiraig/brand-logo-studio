@@ -23,7 +23,7 @@ function addCandidate(list, raw, descriptor, pageUrl, force = false) {
   if (!url) return;
   const isSvg = /\.svg(?:[?#]|$)/i.test(url) || /\.svg(?:[?#]|$)/i.test(decodeHtml(raw));
   const isPng = /\.png(?:[?#]|$)/i.test(url) || /\.png(?:[?#]|$)/i.test(decodeHtml(raw));
-  const looksLikeLogo = /(logo|brand|wordmark|site.?identity|header.?logo)/i.test(descriptor || "");
+  const looksLikeLogo = /(logo|brand|wordmark|site.?identity|header.?logo|horizontal|marca|identidade)/i.test(descriptor || "");
   const looksLikePaymentOrPartner = /(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|american.?express|payment|checkout|partner|social|instagram|facebook|tiktok|youtube)/i.test(descriptor || "") || /(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|payment|checkout|partner|social)/i.test(url);
   if ((!isSvg && !isPng) || (!looksLikeLogo && !force) || looksLikePaymentOrPartner) return;
   list.push({ url, descriptor: descriptor || "", isSvg, isPng });
@@ -102,7 +102,7 @@ export default async function handler(req, res) {
       const a = attrsOf(tag);
       const descriptor = [a.alt,a.class,a.id,a.title,a.name,a.property,a.itemprop,a["aria-label"],a.href,a.src].filter(Boolean).join(" ");
       const inHeader = headerRanges.some(region => { const pos=html.indexOf(tag); return pos>=region.start && pos<region.end; });
-      for (const key of ["src","data-src","data-lazy-src","data-original","data-image","href","content"]) addCandidate(candidates,a[key],descriptor,finalUrl,inHeader && /\\.svg(?:[?#]|$)/i.test(a[key]||""));
+      for (const key of ["src","data-src","data-lazy-src","data-original","data-image","href","content"]) addCandidate(candidates,a[key],descriptor,finalUrl,(inHeader && /\.svg(?:[?#]|$)/i.test(a[key]||"")) || /(?:logo|brand|wordmark|horizontal|marca)[^/]*\.svg(?:[?#]|$)/i.test(a[key]||""));
       for (const key of ["srcset","data-srcset"]) if (a[key]) {
         for (const part of a[key].split(",")) addCandidate(candidates,part.trim().split(/\s+/)[0],descriptor,finalUrl);
       }
@@ -129,6 +129,15 @@ export default async function handler(req, res) {
       const raw = decodeHtml(m[1] || m[2] || "");
       const cssIsSvg=/\\.svg(?:[?#]|$)/i.test(raw);
       if ((/(logo|brand|wordmark)/i.test(raw) || (cssIsSvg && stylesheets.some(sheet=>sheet.includes(raw)))) && !/(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|payment|checkout|partner|social)/i.test(raw)) addCandidate(candidates,raw,raw,finalUrl,cssIsSvg);
+    }
+    // WordPress e alguns CMSs publicam o logo em arquivos SVG cujo nome não contém "logo".
+    // Detecta nomes comuns de variações horizontais/monocromáticas em URLs de mídia.
+    const mediaSvgUrls=[...html.matchAll(/(?:https?:)?\/\/[^"'<>\\s]+\\.svg(?:\\?[^"'<>\\s]*)?|(?:\\/[^"'<>\\s]+)+\\.svg(?:\\?[^"'<>\\s]*)?/gi)];
+    for(const m of mediaSvgUrls){
+      const raw=decodeHtml(m[0]);
+      if(/(?:horizontal|rgb|branca|branco|preta|preto|marca|brand|wordmark)/i.test(raw)){
+        addCandidate(candidates,raw,raw,finalUrl,true);
+      }
     }
     const uniqueInline = [...new Map(candidates.filter(x=>x.inlineSvg).map((x,i)=>[x.inlineSvg,{...x,id:"inline-"+i}])).values()].filter(x=>!/(sub.?arrow|chevron|caret|hamburger|menu.?icon|search.?icon|cart.?icon|close.?icon)/i.test(x.descriptor||""));
     const uniqueUrls = [...new Map(candidates.filter(x=>x.url).map(x=>[x.url,x])).values()].slice(0,80);
