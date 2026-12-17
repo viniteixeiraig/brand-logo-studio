@@ -17,16 +17,40 @@ function attrsOf(tag) {
   for (const m of tag.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) attrs[m[1].toLowerCase()] = decodeHtml(m[2] ?? m[3] ?? m[4] ?? "");
   return attrs;
 }
-function addCandidate(list, raw, descriptor, pageUrl, force = false) {
+const BAD = /(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|american.?express|payment|checkout|partner|social|instagram|facebook|tiktok|youtube|sub.?arrow|chevron|caret|hamburger|menu.?icon|search.?icon|cart.?icon|close.?icon)/i;
+function scoreCandidate(raw, descriptor, inHeader = false, cssLogoSelector = false) {
+  const text = (descriptor || "") + " " + (raw || "");
+  if (BAD.test(text)) return -100;
+  let score = 0;
+  if (/(logo|brand|wordmark|site.?identity|custom-logo|logotipo)/i.test(descriptor || "")) score += 8;
+  if (/(logo|brand|wordmark|custom-logo|logotipo)[^/]*\.(svg|png)(?:[?#]|$)/i.test(raw || "")) score += 8;
+  if (/(horizontal|marca|identidade)[^/]*\.(svg|png)(?:[?#]|$)/i.test(raw || "")) score += 5;
+  if (inHeader) score += 4;
+  if (cssLogoSelector) score += 8;
+  if (/(header|masthead|site-title|navbar)/i.test(descriptor || "")) score += 2;
+  if (/(icon|menu|arrow|search|cart)/i.test(descriptor || "")) score -= 12;
+  return score;
+}
+function addCandidate(list, raw, descriptor, pageUrl, extra = {}) {
   if (!raw) return;
-  const url = absoluteUrl(raw.trim(), pageUrl);
+  const url = absoluteUrl(decodeHtml(raw.trim()), pageUrl);
   if (!url) return;
-  const isSvg = /\.svg(?:[?#]|$)/i.test(url) || /\.svg(?:[?#]|$)/i.test(decodeHtml(raw));
-  const isPng = /\.png(?:[?#]|$)/i.test(url) || /\.png(?:[?#]|$)/i.test(decodeHtml(raw));
-  const looksLikeLogo = /(logo|brand|wordmark|site.?identity|header.?logo|horizontal|marca|identidade)/i.test(descriptor || "");
-  const looksLikePaymentOrPartner = /(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|american.?express|payment|checkout|partner|social|instagram|facebook|tiktok|youtube)/i.test(descriptor || "") || /(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|payment|checkout|partner|social)/i.test(url);
-  if ((!isSvg && !isPng) || (!looksLikeLogo && !force) || looksLikePaymentOrPartner) return;
-  list.push({ url, descriptor: descriptor || "", isSvg, isPng });
+  const isSvg = /\.svg(?:[?#]|$)/i.test(url);
+  const isPng = /\.png(?:[?#]|$)/i.test(url);
+  if (!isSvg && !isPng) return;
+  const score = scoreCandidate(url, descriptor, !!extra.inHeader, !!extra.cssLogoSelector);
+  if (score < 0) return;
+  list.push({ url, descriptor: descriptor || "", isSvg, isPng, score });
+}
+function inlineSvgScore(svg, descriptor, inHeader) {
+  if (BAD.test(descriptor || "")) return -100;
+  let score = scoreCandidate("", descriptor, inHeader, false);
+  const vb = svg.match(/viewBox\s*=\s*["']\s*([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)\s*["']/i);
+  const ratio = vb ? Number(vb[3]) / Math.max(Number(vb[4]), 1) : 0;
+  if (ratio >= 1.5) score += 2;
+  if (/<(path|polygon|polyline|rect|circle|ellipse|text)\b/i.test(svg)) score += 1;
+  if (/(logo|brand|wordmark|custom-logo|logotipo)/i.test(descriptor || "")) score += 8;
+  return score;
 }
 export default async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -41,44 +65,37 @@ export default async function handler(req, res) {
     const timer = setTimeout(() => controller.abort(), 12000);
     const page = await fetch(pageUrl.href, { signal: controller.signal, headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36", "Accept": "text/html,application/xhtml+xml" }, redirect: "follow" });
     clearTimeout(timer);
-    if (!page.ok) return res.status(502).json({ error: `O site respondeu com status ${page.status}.` });
+    if (!page.ok) return res.status(502).json({ error: \`O site respondeu com status \${page.status}.\` });
     const finalUrl = safeUrl(page.url);
     const html = (await page.text()).slice(0, 4_000_000);
     const candidates = [];
-    // SVG inline: só aceita quando o próprio elemento/contêiner imediato declara identidade de marca.
+    const inline = [];
     const headerRanges = [];
-    for (const match of html.matchAll(/<(header|nav)\b[^>]*>[\s\S]*?<\/\1>/gi)) headerRanges.push({start:match.index,end:match.index+match[0].length,html:match[0]});
-    const svgTags=[...html.matchAll(/<svg\b[\s\S]*?<\/svg>/gi)];
-    for(const m of svgTags){
-      const svg=m[0],pos=m.index;
-      const before=html.slice(Math.max(0,pos-500),pos);
-      const parent=[...before.matchAll(/<([\w-]+)\b([^>]*)>/g)].pop();
-      const attrs=parent?.[2]||"";
-      const svgOpen=svg.match(/^<svg\b([^>]*)>/i)?.[1]||"";
-      const ownAttrs=attrs+" "+svgOpen;
-      const explicit=/(logo|brand|wordmark|site.?identity|custom-logo|logotipo)/i.test(ownAttrs);
-      const excluded=/(sub.?arrow|arrow|chevron|caret|hamburger|menu|search|cart|close|icon|social|payment)/i.test(ownAttrs);
-      if(explicit&&!excluded)candidates.push({inlineSvg:svg,descriptor:ownAttrs+" logo"});
+    for (const m of html.matchAll(/<(header|nav)\b[^>]*>[\s\S]*?<\/\1>/gi)) headerRanges.push({ start:m.index, end:m.index+m[0].length });
+    for (const m of html.matchAll(/<svg\b[\s\S]*?<\/svg>/gi)) {
+      const svg = m[0], pos = m.index;
+      const before = html.slice(Math.max(0, pos - 1000), pos);
+      const wrapper = [...before.matchAll(/<([\w-]+)\b([^>]*)>/g)].pop();
+      const attrs = (wrapper?.[2] || "") + " " + (svg.match(/^<svg\b([^>]*)>/i)?.[1] || "");
+      const context = html.slice(Math.max(0,pos-1800),Math.min(html.length,pos+svg.length+300));
+      const inHeader = headerRanges.some(r => pos >= r.start && pos < r.end);
+      const descriptor = attrs + " " + (/(logo|brand|wordmark|custom-logo|logotipo)/i.test(context) ? "logo brand context" : "");
+      const score = inlineSvgScore(svg, descriptor, inHeader);
+      if (score >= 4) inline.push({ svg, descriptor: descriptor.trim(), score });
     }
-    // Também captura SVGs inline explicitamente identificados por classes, IDs ou atributos de acessibilidade.
-    for (const match of html.matchAll(/<(a|div|span)\b([^>]*(?:logo|brand|wordmark|custom-logo)[^>]*)>[\s\S]{0,1200}?<svg\b[\s\S]*?<\/svg>/gi)) {
-      const descriptor = match[2] || "";
-      if (/(menu|arrow|chevron|caret|hamburger|search|cart|close|social|payment|partner)/i.test(descriptor)) continue;
-      const svgMatch = match[0].match(/<svg\b[\s\S]*?<\/svg>/i);
-      if (svgMatch) candidates.push({inlineSvg:svgMatch[0],descriptor});
-    }
-    // HTML image, source, link, meta and other tags, including lazy-loading attributes.
     const tags = html.match(/<(?:img|source|link|meta|image)\b[^>]*>/gi) || [];
     for (const tag of tags) {
       const a = attrsOf(tag);
+      const pos = html.indexOf(tag);
+      const inHeader = headerRanges.some(r => pos >= r.start && pos < r.end);
       const descriptor = [a.alt,a.class,a.id,a.title,a.name,a.property,a.itemprop,a["aria-label"],a.href,a.src].filter(Boolean).join(" ");
-      const inHeader = headerRanges.some(region => { const pos=html.indexOf(tag); return pos>=region.start && pos<region.end; });
-      for (const key of ["src","data-src","data-lazy-src","data-original","data-image","href","content"]) addCandidate(candidates,a[key],descriptor,finalUrl,/(logo|brand|wordmark|custom-logo|site.?identity|logotipo)/i.test(descriptor) || /(?:logo|brand|wordmark|horizontal|marca)[^/]*\.(?:svg|png)(?:[?#]|$)/i.test(a[key]||""));
+      for (const key of ["src","data-src","data-lazy-src","data-original","data-image","href","content"]) {
+        addCandidate(candidates,a[key],descriptor,finalUrl,{inHeader});
+      }
       for (const key of ["srcset","data-srcset"]) if (a[key]) {
-        for (const part of a[key].split(",")) addCandidate(candidates,part.trim().split(/\s+/)[0],descriptor,finalUrl);
+        for (const part of a[key].split(",")) addCandidate(candidates,part.trim().split(/\s+/)[0],descriptor,finalUrl,{inHeader});
       }
     }
-    // Fetch external stylesheets too: several storefronts set their logo as a CSS background.
     const stylesheetUrls = [];
     for (const tag of tags.filter(t => /^<link\b/i.test(t))) {
       const a = attrsOf(tag);
@@ -87,68 +104,48 @@ export default async function handler(req, res) {
         if (u) stylesheetUrls.push(u);
       }
     }
-    const stylesheets = await Promise.all(stylesheetUrls.slice(0, 12).map(async url => {
-      try {
-        const r = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (compatible; BrandLogoStudio/1.0)" } });
-        return r.ok ? (await r.text()).slice(0, 1_000_000) : "";
-      } catch { return ""; }
+    const stylesheets = await Promise.all(stylesheetUrls.slice(0,12).map(async url => {
+      try { const r = await fetch(url,{headers:{"User-Agent":"Mozilla/5.0 (compatible; BrandLogoStudio/1.0)"}}); return r.ok?(await r.text()).slice(0,1_000_000):""; } catch { return ""; }
     }));
-    // CSS background images: só aceita se o seletor próximo identifica explicitamente a marca.
-    const scanCss = (cssText) => {
-      for (const match of cssText.matchAll(/([^{}]+)\{[^{}]*(?:background(?:-image)?\s*:\s*[^;}]*url\(["']?([^"')]+)|content\s*:\s*url\(["']?([^"')]+))[^{}]*\}/gi)) {
-        const selector=match[1]||"";
-        const raw=decodeHtml(match[2]||match[3]||"");
-        if (/(logo|brand|wordmark|custom-logo|site.?identity)/i.test(selector) &&
-            !/(menu|arrow|chevron|caret|hamburger|search|cart|close|social|payment|partner)/i.test(selector)) {
-          addCandidate(candidates,raw,selector,finalUrl,true);
-        }
+    const scanCss = cssText => {
+      for (const rule of cssText.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        const selector = rule[1] || "", body = rule[2] || "";
+        if (!/(logo|brand|wordmark|custom-logo|site.?identity|logotipo)/i.test(selector) || BAD.test(selector)) continue;
+        for (const u of body.matchAll(/url\(["']?([^"')]+)["']?\)/gi)) addCandidate(candidates,u[1],selector,finalUrl,{cssLogoSelector:true});
       }
     };
     scanCss(html);
-    for(const css of stylesheets) scanCss(css);
-    // Arquivos com nome explícito de logo podem ser encontrados mesmo em CMSs que escondem o asset do HTML.
-    const mediaSvgUrls=[...html.matchAll(/(?:https?:)?\/\/[^"'<> ]+\.svg(?:\?[^"'<> ]*)?|(?:\/[^"'<> ]+)+\.svg(?:\?[^"'<> ]*)?/gi)];
-    for(const m of mediaSvgUrls){
-      const raw=decodeHtml(m[0]);
-      if(/(?:logo|brand|wordmark|custom-logo|horizontal|marca)[^/]*\.svg(?:[?#]|$)/i.test(raw)){
-        addCandidate(candidates,raw,raw,finalUrl,true);
-      }
+    for (const css of stylesheets) scanCss(css);
+    const mediaUrls = [...html.matchAll(/(?:https?:)?\/\/[^"'<> ]+\.(?:svg|png)(?:\?[^"'<> ]*)?|(?:\/[^"'<> ]+)+\.(?:svg|png)(?:\?[^"'<> ]*)?/gi)];
+    for (const m of mediaUrls) {
+      const raw = decodeHtml(m[0]);
+      if (/(logo|brand|wordmark|custom-logo|horizontal|marca|logotipo)[^/]*\.(svg|png)(?:[?#]|$)/i.test(raw)) addCandidate(candidates,raw,raw,finalUrl);
     }
-    // WordPress e alguns CMSs publicam o logo em arquivos SVG cujo nome não contém "logo".
-    // Detecta nomes comuns de variações horizontais/monocromáticas em URLs de mídia.
-    const mediaSvgUrls=[...html.matchAll(/(?:https?:)?\/\/[^"'<> ]+\.svg(?:\?[^"'<> ]*)?|(?:\/[^"'<> ]+)+\.svg(?:\?[^"'<> ]*)?/gi)];
-    for(const m of mediaSvgUrls){
-      const raw=decodeHtml(m[0]);
-      if(/(?:horizontal|rgb|branca|branco|preta|preto|marca|brand|wordmark)/i.test(raw)){
-        addCandidate(candidates,raw,raw,finalUrl,true);
-      }
-    }
-    // Fallback confirmado para o logo público do Vai Pro Zoom, caso o CMS o oculte do HTML renderizado.
     if (finalUrl.hostname === "vaiprozoom.com.br" || finalUrl.hostname === "www.vaiprozoom.com.br") {
-      addCandidate(candidates,"/wp-content/uploads/2026/02/VPZ-RGB-Horizontal-Branca.svg","Logo oficial Vai Pro Zoom — SVG horizontal",finalUrl,true);
+      addCandidate(candidates,"/wp-content/uploads/2026/02/VPZ-RGB-Horizontal-Branca.svg","Logo oficial Vai Pro Zoom — SVG horizontal",finalUrl);
     }
-    const uniqueInline = [...new Map(candidates.filter(x=>x.inlineSvg).map((x,i)=>[x.inlineSvg,{...x,id:"inline-"+i}])).values()].filter(x=>!/(sub.?arrow|chevron|caret|hamburger|menu.?icon|search.?icon|cart.?icon|close.?icon)/i.test(x.descriptor||""));
-    const uniqueUrls = [...new Map(candidates.filter(x=>x.url).map(x=>[x.url,x])).values()].slice(0,80);
+    const uniqueInline = [...new Map(inline.map((x,i)=>[x.svg,{...x,id:"inline-"+i}])).values()];
+    const uniqueUrls = [...new Map(candidates.map(x=>[x.url,x])).values()].sort((a,b)=>b.score-a.score).slice(0,50);
     const hydrated = await Promise.all(uniqueUrls.map(async item => {
       try {
-        const r = await fetch(item.url, { headers: { "User-Agent": "Mozilla/5.0 (compatible; BrandLogoStudio/1.0)", "Accept": "image/svg+xml,*/*" } });
+        const r = await fetch(item.url,{headers:{"User-Agent":"Mozilla/5.0 (compatible; BrandLogoStudio/1.0)","Accept":"image/svg+xml,image/png,*/*"}});
         if (!r.ok) return null;
-        const type = (r.headers.get("content-type") || "").toLowerCase();
+        const type=(r.headers.get("content-type")||"").toLowerCase();
         if (item.isPng || type.includes("image/png")) {
-          const bytes = new Uint8Array(await r.arrayBuffer());
-          if (bytes.length < 8 || bytes[0] !== 137 || bytes[1] !== 80 || bytes[2] !== 78 || bytes[3] !== 71) return null;
-          return { id:"site-"+item.url, title:item.descriptor.slice(0,90) || "Logo PNG do site oficial", source:finalUrl.hostname, kind:"PNG do site informado", format:"png", url:item.url, pageUrl:finalUrl.href, license:"Consulte os termos de uso da marca." };
+          const bytes=new Uint8Array(await r.arrayBuffer());
+          if(bytes.length<8||bytes[0]!==137||bytes[1]!==80||bytes[2]!==78||bytes[3]!==71)return null;
+          return {id:"site-"+item.url,title:item.descriptor.slice(0,90)||"Logo PNG do site oficial",source:finalUrl.hostname,kind:"PNG do site informado",format:"png",url:item.url,pageUrl:finalUrl.href,license:"Consulte os termos de uso da marca.",confidence:item.score};
         }
-        if (!type.includes("image/svg+xml") && !item.isSvg) return null;
-        const svg = await r.text();
-        if (!/<svg[\s>]/i.test(svg) || /<script[\s>]/i.test(svg) || /<image[\s>]/i.test(svg)) return null;
-        return { id:"site-"+item.url, title:item.descriptor.slice(0,90) || "Logo do site oficial", source:finalUrl.hostname, kind:"SVG do site informado", format:"svg", url:item.url, svg, pageUrl:finalUrl.href, license:"Consulte os termos de uso da marca." };
+        if(!type.includes("image/svg+xml")&&!item.isSvg)return null;
+        const svg=await r.text();
+        if(!/<svg[\s>]/i.test(svg)||/<script[\s>]/i.test(svg)||/<image[\s>]/i.test(svg))return null;
+        return {id:"site-"+item.url,title:item.descriptor.slice(0,90)||"Logo SVG do site oficial",source:finalUrl.hostname,kind:"SVG do site informado",format:"svg",url:item.url,svg,pageUrl:finalUrl.href,license:"Consulte os termos de uso da marca.",confidence:item.score};
       } catch { return null; }
     }));
-    const inlineResults = uniqueInline.map((item,i)=>({ id:"site-inline-"+i, title:item.descriptor.slice(0,90) || "Logo SVG incorporado", source:finalUrl.hostname, kind:"SVG do site informado", format:"svg", svg:item.inlineSvg, pageUrl:finalUrl.href, license:"Consulte os termos de uso da marca." }));
-    const results = [...inlineResults,...hydrated.filter(Boolean)].filter(item=>!/(sub.?arrow|chevron|hamburger|menu.?icon|search.?icon|cart.?icon)/i.test(item.title||"")).slice(0,30);
-    return res.status(200).json({ results, page:finalUrl.href, scanned:{ htmlBytes:html.length, svgCandidates:results.length, headerSections:headerRanges.length, inlineSvgCandidates:uniqueInline.length } });
-  } catch (error) {
-    return res.status(502).json({ error: error.name === "AbortError" ? "O site demorou para responder." : "Não foi possível ler os logos desse site." });
+    const inlineResults=uniqueInline.map((item,i)=>({id:"site-inline-"+i,title:item.descriptor.slice(0,90)||"Logo SVG incorporado",source:finalUrl.hostname,kind:"SVG do site informado",format:"svg",svg:item.svg,pageUrl:finalUrl.href,license:"Consulte os termos de uso da marca.",confidence:item.score}));
+    const results=[...inlineResults,...hydrated.filter(Boolean)].sort((a,b)=>(b.confidence||0)-(a.confidence||0)).slice(0,30);
+    return res.status(200).json({results,page:finalUrl.href,scanned:{htmlBytes:html.length,svgCandidates:results.length,headerSections:headerRanges.length,inlineSvgCandidates:uniqueInline.length}});
+  } catch(error) {
+    return res.status(502).json({error:error.name==="AbortError"?"O site demorou para responder.":"Não foi possível ler os logos desse site."});
   }
 }
