@@ -38,9 +38,13 @@ function App(){
      setSiteStatus(domain.trim()?'Consultando o site informado…':'');
      if(domain.trim()){
        let siteUrl;
-       try { siteUrl=new URL(/^https?:\\/\\//i.test(domain.trim())?domain.trim():`https://${domain.trim()}`); }
-       catch { throw new Error("Confira a URL do site. Exemplo: https://www.bliz.com/en-it"); }
-       hostname=siteUrl.hostname.replace(/^www\\./i,"");
+       try {
+         const typedUrl=domain.trim();
+         const normalizedUrl=typedUrl.startsWith("https://")||typedUrl.startsWith("http://")?typedUrl:`https://${typedUrl}`;
+         siteUrl=new URL(normalizedUrl);
+       } catch { throw new Error("Confira a URL do site. Exemplo: https://www.bliz.com/en-it"); }
+       hostname=siteUrl.hostname.toLowerCase();
+       if(hostname.startsWith("www.")) hostname=hostname.slice(4);
        try {
          const siteResponse=await fetch(`/api/site-logos?url=${encodeURIComponent(siteUrl.href)}`);
          const siteData=await siteResponse.json();
