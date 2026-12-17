@@ -67,6 +67,28 @@ export default async function handler(req, res) {
         if(explicit||(horizontal&&hasArtwork)) candidates.push({inlineSvg:svg,descriptor:explicit?descriptor+" logo":"Logo SVG horizontal do cabeçalho"});
       }
     }
+    // Varredura global dos SVGs inline: alguns temas colocam o logo em div/a, fora de header/nav.
+    // Pontua contexto de link para home, atributos de marca e proporção horizontal; descarta ícones pequenos.
+    const svgTags=[...html.matchAll(/<svg\b[\s\S]*?<\/svg>/gi)];
+    for(const m of svgTags){
+      const svg=m[0],pos=m.index;
+      const context=html.slice(Math.max(0,pos-1600),Math.min(html.length,pos+svg.length+500));
+      const before=html.slice(Math.max(0,pos-1000),pos);
+      const parent=[...before.matchAll(/<([\w-]+)\b([^>]*)>/g)].pop();
+      const attrs=parent?.[2]||"";
+      const marked=/(logo|brand|wordmark|site.?identity|custom-logo)/i.test(context);
+      const homeLink=/<a\b[^>]*href\s*=\s*["'](?:\/|https?:\/\/(?:www\.)?vaiprozoom\.com\.br\/?)["'][^>]*>[\s\S]*$/i.test(before);
+      const vb=svg.match(/viewBox\s*=\s*["']\s*([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)\s*["']/i);
+      const ratio=vb?Number(vb[3])/Math.max(Number(vb[4]),1):0;
+      const width=Number(svg.match(/\bwidth\s*=\s*["']([\d.]+)/i)?.[1]||0);
+      const height=Number(svg.match(/\bheight\s*=\s*["']([\d.]+)/i)?.[1]||0);
+      const wide=ratio>=1.5||(width>=80&&height>0&&width/height>=1.5);
+      const pathCount=(svg.match(/<(path|polygon|polyline|rect|circle|ellipse|text)\b/gi)||[]).length;
+      const looksUi=/(sub.?arrow|chevron|caret|hamburger|menu.?icon|search.?icon|cart.?icon|close.?icon|social|payment)/i.test(attrs);
+      if(!looksUi&&(marked||(homeLink&&wide)||(wide&&pathCount>=2&&pos<html.length*0.25))){
+        candidates.push({inlineSvg:svg,descriptor:marked?attrs+" logo":homeLink?"Logo SVG do link principal":"Logo SVG horizontal"});
+      }
+    }
     // Também captura SVGs inline explicitamente identificados por classes, IDs ou atributos de acessibilidade.
     for (const match of html.matchAll(/<([\w-]+)\b([^>]*(?:logo|brand|wordmark)[^>]*)>[\s\S]{0,5000}?<svg\b[\s\S]*?<\/svg>/gi)) {
       const descriptor = match[2] || "";
@@ -108,7 +130,7 @@ export default async function handler(req, res) {
       const cssIsSvg=/\\.svg(?:[?#]|$)/i.test(raw);
       if ((/(logo|brand|wordmark)/i.test(raw) || (cssIsSvg && stylesheets.some(sheet=>sheet.includes(raw)))) && !/(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|payment|checkout|partner|social)/i.test(raw)) addCandidate(candidates,raw,raw,finalUrl,cssIsSvg);
     }
-    const uniqueInline = [...new Map(candidates.filter(x=>x.inlineSvg).map((x,i)=>[x.inlineSvg,{...x,id:"inline-"+i}])).values()];
+    const uniqueInline = [...new Map(candidates.filter(x=>x.inlineSvg).map((x,i)=>[x.inlineSvg,{...x,id:"inline-"+i}])).values()].filter(x=>!/(sub.?arrow|chevron|caret|hamburger|menu.?icon|search.?icon|cart.?icon|close.?icon)/i.test(x.descriptor||""));
     const uniqueUrls = [...new Map(candidates.filter(x=>x.url).map(x=>[x.url,x])).values()].slice(0,80);
     const hydrated = await Promise.all(uniqueUrls.map(async item => {
       try {
