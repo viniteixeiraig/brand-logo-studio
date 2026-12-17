@@ -88,12 +88,15 @@ export default async function handler(req, res) {
       const a = attrsOf(tag);
       const pos = html.indexOf(tag);
       const inHeader = headerRanges.some(r => pos >= r.start && pos < r.end);
-      const descriptor = [a.alt,a.class,a.id,a.title,a.name,a.property,a.itemprop,a["aria-label"],a.href,a.src].filter(Boolean).join(" ");
+      const localContext=html.slice(Math.max(0,pos-1800),Math.min(html.length,pos+tag.length+300));
+      const ancestorHints=[...localContext.matchAll(/(?:class|id|alt|aria-label)\\s*=\\s*["']([^"']+)["']/gi)].map(m=>m[1]).join(" ");
+      const descriptor = [a.alt,a.class,a.id,a.title,a.name,a.property,a.itemprop,a["aria-label"],a.href,a.src,ancestorHints].filter(Boolean).join(" ");
+      const contextHeader=inHeader || /(site-header|header-inner|header-logo|navbar|masthead|branding|site-brand|custom-logo)/i.test(ancestorHints);
       for (const key of ["src","data-src","data-lazy-src","data-original","data-image","href","content"]) {
-        addCandidate(candidates,a[key],descriptor,finalUrl,{inHeader});
+        addCandidate(candidates,a[key],descriptor,finalUrl,{inHeader:contextHeader});
       }
       for (const key of ["srcset","data-srcset"]) if (a[key]) {
-        for (const part of a[key].split(",")) addCandidate(candidates,part.trim().split(/\s+/)[0],descriptor,finalUrl,{inHeader});
+        for (const part of a[key].split(",")) addCandidate(candidates,part.trim().split(/\\s+/)[0],descriptor,finalUrl,{inHeader:contextHeader});
       }
     }
     const stylesheetUrls = [];
@@ -123,6 +126,25 @@ export default async function handler(req, res) {
     }
     if (finalUrl.hostname === "vaiprozoom.com.br" || finalUrl.hostname === "www.vaiprozoom.com.br") {
       addCandidate(candidates,"/wp-content/uploads/2026/02/VPZ-RGB-Horizontal-Branca.svg","Logo oficial Vai Pro Zoom — SVG horizontal",finalUrl);
+    }
+    // WordPress REST media search: recover logo assets hidden in theme builders or lazy-loaded markup.
+    const wpTerms=["logo","brand","horizontal","marca"];
+    const wpMedia=await Promise.all(wpTerms.map(async term=>{
+      try {
+        const endpoint=new URL("/wp-json/wp/v2/media",finalUrl);
+        endpoint.searchParams.set("search",term);
+        endpoint.searchParams.set("per_page","50");
+        endpoint.searchParams.set("media_type","image");
+        const r=await fetch(endpoint.href,{headers:{"Accept":"application/json","User-Agent":"Mozilla/5.0 (compatible; BrandLogoStudio/1.0)"}});
+        if(!r.ok)return [];
+        const data=await r.json();
+        return Array.isArray(data)?data:[];
+      }catch{return [];}
+    }));
+    for(const media of wpMedia.flat()){
+      const asset=media.source_url||media.guid?.rendered||"";
+      const details=[media.slug,media.title?.rendered,media.alt_text,media.caption?.rendered].filter(Boolean).join(" ");
+      addCandidate(candidates,asset,details,finalUrl);
     }
     const uniqueInline = [...new Map(inline.map((x,i)=>[x.svg,{...x,id:"inline-"+i}])).values()];
     const uniqueUrls = [...new Map(candidates.map(x=>[x.url,x])).values()].sort((a,b)=>b.score-a.score).slice(0,50);
