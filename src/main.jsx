@@ -34,7 +34,7 @@ function App(){
    try{
      // Wikimedia Commons não entende operadores de busca web como site: e filetype:.
      // Fazemos buscas simples em paralelo e filtramos os resultados pelo MIME real.
-     const domainHint=domain.trim().replace(/^https?:\\/\\//,'').replace(/\\/$/,'');
+     const domainHint=domain.trim().replace(/^https?:\/\//,'').replace(/\/$/,'');
      const baseQueries=[`${name} logo`,`${name} brand`,name];
      const queries=force
        ? [`${name} emblem`,`${name} symbol`,`${name} logo`]
