@@ -127,12 +127,13 @@ export default async function handler(req, res) {
     for (const css of stylesheets) cssAndJson.push(...css.matchAll(/(?:url\(["']?)([^"'\)]+)|["']([^"']+\.(?:svg|png)(?:\?[^"']*)?)["']/gi));
     for (const m of cssAndJson) {
       const raw = decodeHtml(m[1] || m[2] || "");
-      const cssIsSvg=/\\.svg(?:[?#]|$)/i.test(raw);
-      if ((/(logo|brand|wordmark)/i.test(raw) || (cssIsSvg && stylesheets.some(sheet=>sheet.includes(raw)))) && !/(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|payment|checkout|partner|social)/i.test(raw)) addCandidate(candidates,raw,raw,finalUrl,cssIsSvg);
+      const cssIsSvg=/\.svg(?:[?#]|$)/i.test(raw);
+      const svgFilenameLooksLikeLogo=/(?:logo|brand|wordmark|horizontal|marca)[^/]*\.svg(?:[?#]|$)/i.test(raw);
+      if ((/(logo|brand|wordmark|horizontal|marca)/i.test(raw) || svgFilenameLooksLikeLogo || (cssIsSvg && stylesheets.some(sheet=>sheet.includes(raw)))) && !/(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|payment|checkout|partner|social)/i.test(raw)) addCandidate(candidates,raw,raw,finalUrl,cssIsSvg || svgFilenameLooksLikeLogo);
     }
     // WordPress e alguns CMSs publicam o logo em arquivos SVG cujo nome não contém "logo".
     // Detecta nomes comuns de variações horizontais/monocromáticas em URLs de mídia.
-    const mediaSvgUrls=[...html.matchAll(/(?:https?:)?\/\/[^"'<>\\s]+\\.svg(?:\\?[^"'<>\\s]*)?|(?:\\/[^"'<>\\s]+)+\\.svg(?:\\?[^"'<>\\s]*)?/gi)];
+    const mediaSvgUrls=[...html.matchAll(/(?:https?:)?\/\/[^"'<>\\s]+\.svg(?:\?[^"'<>\\s]*)?|(?:\/[^"'<>\\s]+)+\.svg(?:\?[^"'<>\\s]*)?/gi)];
     for(const m of mediaSvgUrls){
       const raw=decodeHtml(m[0]);
       if(/(?:horizontal|rgb|branca|branco|preta|preto|marca|brand|wordmark)/i.test(raw)){
