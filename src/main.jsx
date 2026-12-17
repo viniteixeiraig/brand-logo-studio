@@ -1,0 +1,78 @@
+import React, { useMemo, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { Search, RefreshCw, Download, Globe, Check, ExternalLink, FileCode2, Package, History, X, AlertCircle, Sparkles } from 'lucide-react';
+import * as SimpleIcons from 'simple-icons';
+import JSZip from 'jszip';
+import './style.css';
+
+const clean = (s='') => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
+const slugify = (s='') => clean(s).replace(/\s+/g,'');
+const esc = (s='') => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]));
+function recolorSvg(svg, color) {
+  let out = svg.replace(/<\?xml[^>]*\?>/gi,'').replace(/<!DOCTYPE[^>]*>/gi,'');
+  out = out.replace(/\s(fill|stroke)=(['"])(?!none|url\()#[0-9a-f]{3,8}\2/gi, ` $1="${color}"`)
+    .replace(/\s(fill|stroke)=(['"])(?!none|url\()[a-z]+\2/gi, ` $1="${color}"`);
+  if (!/\bviewBox\s*=/.test(out)) out = out.replace('<svg', '<svg viewBox="0 0 1000 1000"');
+  out = out.replace('<svg', `<svg fill="${color}"`);
+  return out;
+}
+function svgBlob(svg) { return new Blob([svg], {type:'image/svg+xml;charset=utf-8'}); }
+function downloadBlob(blob, name) { const url=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(url),1500); }
+function validSvg(text) { return /<svg[\s>]/i.test(text) && !/<script[\s>]/i.test(text); }
+
+function App(){
+ const [brand,setBrand]=useState(''); const [domain,setDomain]=useState(''); const [results,setResults]=useState([]); const [selected,setSelected]=useState(null); const [loading,setLoading]=useState(false); const [error,setError]=useState(''); const [round,setRound]=useState(0); const [history,setHistory]=useState([]); const [tab,setTab]=useState('all'); const [busyDownload,setBusyDownload]=useState(false);
+ const simpleMatches = useMemo(()=>{
+   if(!brand.trim()) return [];
+   const q=clean(brand);
+   return Object.values(SimpleIcons).filter(x=>x && x.title && x.path && (clean(x.title).includes(q)||clean(x.slug||'').includes(q)||q.includes(clean(x.title))))
+    .slice(0,12).map(x=>({id:'simple-'+x.slug,title:x.title,source:'Simple Icons',kind:'Símbolo vetorial',url:`https://cdn.jsdelivr.net/npm/simple-icons@v16/icons/${x.slug}.svg`,svg:`<svg role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="${x.path}"/></svg>`,license:'Consulte os termos e diretrizes da Simple Icons.'}));
+ },[brand]);
+ async function search(force=false){
+   const name=brand.trim(); if(!name){setError('Digite o nome de uma marca para pesquisar.');return;}
+   setLoading(true);setError('');setSelected(null);setResults([]);setRound(r=>r+1);
+   try{
+     const q=domain.trim()?`"${name}" logo site:${domain.replace(/^https?:\/\//,'').replace(/\/$/,'')}`:`"${name}" logo`;
+     const variants = ['logo vector', 'brand mark vector', 'official logo symbol'];
+     const variant = variants[(round + (force ? 1 : 0)) % variants.length];
+     const commonsQ=`${q} ${variant} filetype:svg`;
+     const params=new URLSearchParams({action:'query',format:'json',origin:'*',generator:'search',gsrsearch:commonsQ,gsrnamespace:'6',gsrlimit:'30',prop:'imageinfo',iiprop:'url|mime|size|extmetadata'});
+     const response=await fetch(`https://commons.wikimedia.org/w/api.php?${params}`);
+     if(!response.ok) throw new Error('Não foi possível consultar a busca de imagens.');
+     const data=await response.json();
+     const pages=Object.values(data.query?.pages||{});
+     const commons=pages.map(p=>{const info=p.imageinfo?.[0];return info&&info.mime==='image/svg+xml'?{id:'commons-'+p.pageid,title:p.title.replace(/^File:/,''),source:'Wikimedia Commons',kind:'SVG vetorial',url:info.url,description:info.extmetadata?.ImageDescription?.value?.replace(/<[^>]*>/g,'')||'',license:info.extmetadata?.LicenseShortName?.value||'Licença não identificada',pageUrl:`https://commons.wikimedia.org/wiki/${encodeURIComponent(p.title.replace(/ /g,'_'))}`,size:info.size}:null}).filter(Boolean);
+     const combined=[...simpleMatches,...commons];
+     const unique=combined.filter((v,i,a)=>a.findIndex(x=>x.url===v.url)===i);
+     setResults(unique);
+     if(!unique.length)setError('Nenhum SVG foi encontrado nas fontes consultadas. Tente informar o domínio oficial ou fazer uma nova busca.');
+     setHistory(h=>[{name,domain:domain.trim(),at:new Date().toLocaleString('pt-BR'),count:unique.length},...h].slice(0,8));
+   }catch(e){setError(e.message||'Erro ao pesquisar.');setResults(simpleMatches);}
+   finally{setLoading(false);}
+ }
+ async function choose(item){
+   setError('');
+   try{let svg=item.svg;if(!svg){const r=await fetch(item.url);if(!r.ok)throw new Error('Não foi possível carregar este SVG.');svg=await r.text();}
+     if(!validSvg(svg))throw new Error('O arquivo retornado não é um SVG válido.');if(/<image[\s>]/i.test(svg))throw new Error('Este SVG contém uma imagem raster incorporada e foi bloqueado para preservar a qualidade vetorial. Escolha outro resultado.');
+     setSelected({...item,svg});
+   }catch(e){setError(e.message);}
+ }
+ function saveVersion(color){if(!selected)return;const svg=recolorSvg(selected.svg,color);downloadBlob(svgBlob(svg),`${slugify(brand||selected.title)}-${color==='#000000'?'preto':'branco'}.svg`);}
+ async function saveBoth(){if(!selected)return;setBusyDownload(true);try{const zip=new JSZip();zip.file(`${slugify(brand||selected.title)}-preto.svg`,recolorSvg(selected.svg,'#000000'));zip.file(`${slugify(brand||selected.title)}-branco.svg`,recolorSvg(selected.svg,'#FFFFFF'));const blob=await zip.generateAsync({type:'blob'});downloadBlob(blob,`${slugify(brand||selected.title)}-logos-svg.zip`);}catch(e){setError('Não foi possível gerar o ZIP. Baixe os SVGs individualmente.');}finally{setBusyDownload(false);}}
+ return <div className="app-shell">
+  <aside className="sidebar"><div className="brandmark"><div className="mark">M</div><div><b>MarcaVetorial</b><small>BRAND LOGO STUDIO</small></div></div><div className="side-label">FERRAMENTA</div><button className="nav active"><Search size={17}/> Buscar logos</button><button className="nav" onClick={()=>setTab('history')}><History size={17}/> Histórico</button><div className="side-bottom"><div className="side-tip"><Sparkles size={16}/><b>Feito para produção</b><p>Priorize arquivos vetoriais originais para impressão e materiais profissionais.</p></div><small>VERSÃO 1.0 · INDEPENDENTE</small></div></aside>
+  <main className="main"><header className="topbar"><div><span className="eyebrow">CENTRAL DE IDENTIDADE VISUAL</span><h1>Buscador de logos</h1></div><div className="top-pill"><span className="live-dot"/> Fontes vetoriais</div></header>
+  {tab==='history'?<section className="content"><div className="section-title"><div><h2>Pesquisas recentes</h2><p>Marcas pesquisadas nesta sessão.</p></div><button className="ghost" onClick={()=>setTab('all')}>Voltar à busca</button></div>{history.length?history.map((h,i)=><div className="history-row" key={i}><div><b>{h.name}</b><small>{h.domain||'Sem domínio'} · {h.at}</small></div><span>{h.count} resultados</span><button className="ghost" onClick={()=>{setBrand(h.name);setDomain(h.domain);setTab('all');}}>Pesquisar novamente</button></div>):<div className="empty">Nenhuma pesquisa nesta sessão.</div>}</section>:<section className="content">
+   <div className="intro"><div><div className="kicker">PESQUISA INTELIGENTE DE MARCAS</div><h2>Encontre o logo certo.<br/><em>Exporte em vetor.</em></h2><p>Pesquise uma marca, confira diferentes versões e gere arquivos SVG preto e branco prontos para usar.</p></div><div className="intro-art"><div className="art-card card-back">SVG</div><div className="art-card card-front"><span>BRAND</span><strong>LOGO</strong><small>VECTOR FILE</small></div></div></div>
+   <div className="search-panel"><div className="panel-heading"><div><span className="step">01</span><b>Pesquisar marca</b></div><span className="muted">Nome obrigatório · domínio opcional</span></div><div className="fields"><label className="field"><span>Nome da marca</span><div className="input-wrap"><Search size={18}/><input value={brand} onChange={e=>setBrand(e.target.value)} onKeyDown={e=>e.key==='Enter'&&search()} placeholder="Ex.: Specialized, Trek, Shimano..."/></div></label><label className="field"><span>Site oficial (opcional)</span><div className="input-wrap"><Globe size={18}/><input value={domain} onChange={e=>setDomain(e.target.value)} onKeyDown={e=>e.key==='Enter'&&search()} placeholder="Ex.: specialized.com"/></div></label><button className="search-btn" onClick={()=>search(false)} disabled={loading}>{loading?<span className="spinner"/>:<Search size={18}/>} Buscar logos</button></div><div className="search-foot"><span><Check size={14}/> Resultados SVG vetoriais</span><span><Check size={14}/> Busca alternativa disponível</span><span><Check size={14}/> Sem raster disfarçado de SVG</span></div></div>
+   {error&&<div className="alert"><AlertCircle size={17}/>{error}</div>}
+   {(results.length>0||loading)&&<div className="results-section"><div className="section-title"><div><span className="step">02</span><h2>Resultados encontrados</h2><p>{results.length} opções vetoriais · selecione para visualizar</p></div><button className="outline-btn" onClick={()=>search(true)} disabled={loading}><RefreshCw size={16}/> Nova busca</button></div>
+    {loading?<div className="loading"><span className="spinner dark"/> Pesquisando em fontes vetoriais...</div>:<div className="result-grid">{results.map(item=><button className={`result-card ${selected?.id===item.id?'chosen':''}`} key={item.id} onClick={()=>choose(item)}><div className="logo-preview"><img src={item.svg?`data:image/svg+xml,${encodeURIComponent(item.svg)}`:item.url} alt={item.title} onError={e=>e.currentTarget.style.opacity=.2}/></div><div className="result-info"><b title={item.title}>{item.title}</b><small>{item.source} · {item.kind}</small></div>{selected?.id===item.id?<span className="selected-check"><Check size={14}/></span>:<span className="select-arrow">↗</span>}</button>)}</div>}
+   </div>}
+   {selected&&<div className="editor-section"><div className="section-title"><div><span className="step">03</span><h2>Preparar arquivos</h2><p>Logo selecionado: <b>{selected.title}</b></p></div><span className="verified"><Check size={14}/> SVG validado</span></div><div className="workspace"><div className="source-card"><div className="source-head"><b>Logo original selecionado</b><a href={selected.pageUrl||selected.url} target="_blank" rel="noreferrer">Ver fonte <ExternalLink size={13}/></a></div><div className="source-preview"><img src={`data:image/svg+xml,${encodeURIComponent(selected.svg)}`} alt="Logo original"/></div><div className="source-meta"><span>{selected.source}</span><span>{selected.license}</span></div></div><div className="exports"><b>Versões para download</b><p>As cores serão aplicadas diretamente aos elementos vetoriais.</p><div className="export-previews"><div className="export-tile"><div className="checker"><img src={`data:image/svg+xml,${encodeURIComponent(recolorSvg(selected.svg,'#000000'))}`} alt="Versão preta"/></div><b>Preto</b><small>#000000 · SVG</small><button onClick={()=>saveVersion('#000000')}><Download size={15}/> Baixar SVG</button></div><div className="export-tile"><div className="dark-checker"><img src={`data:image/svg+xml,${encodeURIComponent(recolorSvg(selected.svg,'#FFFFFF'))}`} alt="Versão branca"/></div><b>Branco</b><small>#FFFFFF · SVG</small><button onClick={()=>saveVersion('#FFFFFF')}><Download size={15}/> Baixar SVG</button></div></div><button className="zip-btn" onClick={saveBoth} disabled={busyDownload}><Package size={17}/>{busyDownload?'Preparando arquivos...':'Baixar as duas versões'}</button><small className="note">Os dois arquivos vetoriais serão reunidos em um único ZIP.</small></div></div></div>}
+   <div className="disclaimer"><AlertCircle size={16}/><p><b>Importante sobre qualidade:</b> o sistema aceita apenas SVGs válidos das fontes consultadas. Um arquivo SVG pode conter uma imagem raster incorporada; por isso, a validação do formato não garante que todo desenho seja composto por caminhos vetoriais. Confira o resultado antes de usar em materiais finais. Verifique também a licença e as diretrizes de cada marca.</p></div>
+  </section>}
+  <footer>MarcaVetorial <span>·</span> Ferramenta independente para pesquisa e preparação de logos.</footer></main></div>
+}
+
+createRoot(document.getElementById('root')).render(<App/>);
