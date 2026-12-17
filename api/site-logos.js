@@ -48,22 +48,22 @@ export default async function handler(req, res) {
     // SVG inline no cabeçalho: só aceita marca explícita ou SVG com proporção horizontal de wordmark.
     // Ícones de menu, setas, chevrons e controles não são tratados como logos.
     const headerRanges = [];
-    for (const match of html.matchAll(/<(header|nav)\\b[^>]*>[\\s\\S]*?<\\/\\1>/gi)) headerRanges.push({start:match.index,end:match.index+match[0].length,html:match[0]});
+    for (const match of html.matchAll(/<(header|nav)\b[^>]*>[\s\S]*?<\/\1>/gi)) headerRanges.push({start:match.index,end:match.index+match[0].length,html:match[0]});
     for (const region of headerRanges) {
-      for (const svgMatch of region.html.matchAll(/<svg\\b[\\s\\S]*?<\\/svg>/gi)) {
+      for (const svgMatch of region.html.matchAll(/<svg\b[\s\S]*?<\/svg>/gi)) {
         const svg=svgMatch[0];
         const before=region.html.slice(Math.max(0,svgMatch.index-900),svgMatch.index);
-        const parent=[...before.matchAll(/<([\\w-]+)\\b([^>]*)>/g)].pop();
+        const parent=[...before.matchAll(/<([\w-]+)\b([^>]*)>/g)].pop();
         const descriptor=(parent?.[2]||"");
         if (/(sub.?arrow|arrow|chevron|caret|hamburger|menu.?icon|search.?icon|cart.?icon|icon)/i.test(descriptor)) continue;
         const explicit=/(logo|brand|wordmark|site.?identity)/i.test(descriptor);
-        const vb=svg.match(/viewBox\\s*=\\s*["']\\s*([\\d.]+)[ ,]+([\\d.]+)[ ,]+([\\d.]+)[ ,]+([\\d.]+)\\s*["']/i);
+        const vb=svg.match(/viewBox\s*=\s*["']\s*([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)\s*["']/i);
         const ratio=vb?Number(vb[3])/Math.max(Number(vb[4]),1):0;
-        const width=Number(svg.match(/\\bwidth\\s*=\\s*["']([\\d.]+)/i)?.[1]||0);
-        const height=Number(svg.match(/\\bheight\\s*=\\s*["']([\\d.]+)/i)?.[1]||0);
+        const width=Number(svg.match(/\bwidth\s*=\s*["']([\d.]+)/i)?.[1]||0);
+        const height=Number(svg.match(/\bheight\s*=\s*["']([\d.]+)/i)?.[1]||0);
         const dimensionRatio=width&&height?width/height:0;
         const horizontal=ratio>=1.45||dimensionRatio>=1.45;
-        const hasArtwork=/<(path|polygon|polyline|rect|circle|ellipse|text)\\b/i.test(svg);
+        const hasArtwork=/<(path|polygon|polyline|rect|circle|ellipse|text)\b/i.test(svg);
         if(explicit||(horizontal&&hasArtwork)) candidates.push({inlineSvg:svg,descriptor:explicit?descriptor+" logo":"Logo SVG horizontal do cabeçalho"});
       }
     }
