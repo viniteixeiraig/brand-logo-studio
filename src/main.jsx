@@ -16,17 +16,26 @@ function recolorSvg(svg, color) {
   }
   const root = doc.documentElement;
   if (!root.getAttribute('xmlns')) root.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-  root.setAttribute('fill', color);
-  root.querySelectorAll('path,rect,circle,ellipse,polygon,polyline,line,text,use').forEach(node => {
+  const nodes = [root, ...root.querySelectorAll('path,rect,circle,ellipse,polygon,polyline,line,text,use,g')];
+  nodes.forEach(node => {
     const fill = node.getAttribute('fill');
     const stroke = node.getAttribute('stroke');
-    if (!fill || !['none','transparent'].includes(fill.toLowerCase()) && !fill.startsWith('url(')) node.setAttribute('fill', color);
-    if (stroke && !['none','transparent'].includes(stroke.toLowerCase()) && !stroke.startsWith('url(')) node.setAttribute('stroke', color);
+    if (fill && fill.toLowerCase() !== 'none' && !fill.startsWith('url(')) node.setAttribute('fill', color);
+    if (stroke && stroke.toLowerCase() !== 'none' && !stroke.startsWith('url(')) node.setAttribute('stroke', color);
     const style = node.getAttribute('style');
-    if (style) node.setAttribute('style', style.replace(/(fill|stroke)\\s*:\\s*(?!none|url\\()[^;]+/gi, `$1:${color}`));
+    if (style) {
+      const updated = style.split(';').map(rule => {
+        const parts = rule.split(':');
+        if (parts.length < 2) return rule;
+        const property = parts.shift().trim().toLowerCase();
+        const value = parts.join(':').trim().toLowerCase();
+        if ((property === 'fill' || property === 'stroke') && value !== 'none' && !value.startsWith('url(')) return property + ':' + color;
+        return rule;
+      }).join(';');
+      node.setAttribute('style', updated);
+    }
   });
-  const serializer = new XMLSerializer();
-  return '<?xml version="1.0" encoding="UTF-8"?>\\n' + serializer.serializeToString(doc);
+  return '<?xml version="1.0" encoding="UTF-8"?>' + String.fromCharCode(10) + new XMLSerializer().serializeToString(doc);
 }
 function svgBlob(svg) { return new Blob([svg], {type:'image/svg+xml;charset=utf-8'}); }
 function downloadBlob(blob, name) { const url=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(url),1500); }
