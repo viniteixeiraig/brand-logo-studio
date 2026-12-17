@@ -58,8 +58,24 @@ export default async function handler(req, res) {
         for (const part of a[key].split(",")) addCandidate(candidates,part.trim().split(/\s+/)[0],descriptor,finalUrl);
       }
     }
+    // Fetch external stylesheets too: several storefronts set their logo as a CSS background.
+    const stylesheetUrls = [];
+    for (const tag of tags.filter(t => /^<link\\b/i.test(t))) {
+      const a = attrsOf(tag);
+      if ((a.rel || "").toLowerCase().includes("stylesheet") && a.href) {
+        const u = absoluteUrl(a.href, finalUrl);
+        if (u) stylesheetUrls.push(u);
+      }
+    }
+    const stylesheets = await Promise.all(stylesheetUrls.slice(0, 12).map(async url => {
+      try {
+        const r = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (compatible; BrandLogoStudio/1.0)" } });
+        return r.ok ? (await r.text()).slice(0, 1_000_000) : "";
+      } catch { return ""; }
+    }));
     // CSS background images, inline styles, Shopify theme JSON and escaped asset URLs.
-    const cssAndJson = [...(html.matchAll(/(?:url\(["']?)([^"'\)]+)|["']([^"']+\.(?:svg)(?:\?[^"']*)?)["']/gi))];
+    const cssAndJson = [...(html.matchAll(/(?:url\\(["']?)([^"'\\)]+)|["']([^"']+\\.(?:svg)(?:\\?[^"']*)?)["']/gi))];
+    for (const css of stylesheets) cssAndJson.push(...css.matchAll(/(?:url\\(["']?)([^"'\\)]+)|["']([^"']+\\.(?:svg)(?:\\?[^"']*)?)["']/gi));
     for (const m of cssAndJson) {
       const raw = decodeHtml(m[1] || m[2] || "");
       if (/(logo|brand|wordmark)/i.test(raw) || /\.svg(?:[?#]|$)/i.test(raw)) addCandidate(candidates,raw,raw,finalUrl);
