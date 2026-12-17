@@ -45,54 +45,25 @@ export default async function handler(req, res) {
     const finalUrl = safeUrl(page.url);
     const html = (await page.text()).slice(0, 4_000_000);
     const candidates = [];
-    // SVG inline no cabeçalho: só aceita marca explícita ou SVG com proporção horizontal de wordmark.
-    // Ícones de menu, setas, chevrons e controles não são tratados como logos.
+    // SVG inline: só aceita quando o próprio elemento/contêiner imediato declara identidade de marca.
     const headerRanges = [];
     for (const match of html.matchAll(/<(header|nav)\b[^>]*>[\s\S]*?<\/\1>/gi)) headerRanges.push({start:match.index,end:match.index+match[0].length,html:match[0]});
-    for (const region of headerRanges) {
-      for (const svgMatch of region.html.matchAll(/<svg\b[\s\S]*?<\/svg>/gi)) {
-        const svg=svgMatch[0];
-        const before=region.html.slice(Math.max(0,svgMatch.index-900),svgMatch.index);
-        const parent=[...before.matchAll(/<([\w-]+)\b([^>]*)>/g)].pop();
-        const descriptor=(parent?.[2]||"");
-        if (/(sub.?arrow|arrow|chevron|caret|hamburger|menu.?icon|search.?icon|cart.?icon|icon)/i.test(descriptor)) continue;
-        const explicit=/(logo|brand|wordmark|site.?identity)/i.test(descriptor);
-        const vb=svg.match(/viewBox\s*=\s*["']\s*([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)\s*["']/i);
-        const ratio=vb?Number(vb[3])/Math.max(Number(vb[4]),1):0;
-        const width=Number(svg.match(/\bwidth\s*=\s*["']([\d.]+)/i)?.[1]||0);
-        const height=Number(svg.match(/\bheight\s*=\s*["']([\d.]+)/i)?.[1]||0);
-        const dimensionRatio=width&&height?width/height:0;
-        const horizontal=ratio>=1.45||dimensionRatio>=1.45;
-        const hasArtwork=/<(path|polygon|polyline|rect|circle|ellipse|text)\b/i.test(svg);
-        if(explicit||(horizontal&&hasArtwork)) candidates.push({inlineSvg:svg,descriptor:explicit?descriptor+" logo":"Logo SVG horizontal do cabeçalho"});
-      }
-    }
-    // Varredura global dos SVGs inline: alguns temas colocam o logo em div/a, fora de header/nav.
-    // Pontua contexto de link para home, atributos de marca e proporção horizontal; descarta ícones pequenos.
     const svgTags=[...html.matchAll(/<svg\b[\s\S]*?<\/svg>/gi)];
     for(const m of svgTags){
       const svg=m[0],pos=m.index;
-      const context=html.slice(Math.max(0,pos-1600),Math.min(html.length,pos+svg.length+500));
-      const before=html.slice(Math.max(0,pos-1000),pos);
+      const before=html.slice(Math.max(0,pos-500),pos);
       const parent=[...before.matchAll(/<([\w-]+)\b([^>]*)>/g)].pop();
       const attrs=parent?.[2]||"";
-      const marked=/(logo|brand|wordmark|site.?identity|custom-logo)/i.test(context);
-      const homeLink=/<a\b[^>]*href\s*=\s*["'](?:\/|https?:\/\/(?:www\.)?vaiprozoom\.com\.br\/?)["'][^>]*>[\s\S]*$/i.test(before);
-      const vb=svg.match(/viewBox\s*=\s*["']\s*([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)\s*["']/i);
-      const ratio=vb?Number(vb[3])/Math.max(Number(vb[4]),1):0;
-      const width=Number(svg.match(/\bwidth\s*=\s*["']([\d.]+)/i)?.[1]||0);
-      const height=Number(svg.match(/\bheight\s*=\s*["']([\d.]+)/i)?.[1]||0);
-      const wide=ratio>=1.5||(width>=80&&height>0&&width/height>=1.5);
-      const pathCount=(svg.match(/<(path|polygon|polyline|rect|circle|ellipse|text)\b/gi)||[]).length;
-      const looksUi=/(sub.?arrow|chevron|caret|hamburger|menu.?icon|search.?icon|cart.?icon|close.?icon|social|payment)/i.test(attrs);
-      if(!looksUi&&(marked||(homeLink&&wide)||(wide&&pathCount>=2&&pos<html.length*0.25))){
-        candidates.push({inlineSvg:svg,descriptor:marked?attrs+" logo":homeLink?"Logo SVG do link principal":"Logo SVG horizontal"});
-      }
+      const svgOpen=svg.match(/^<svg\b([^>]*)>/i)?.[1]||"";
+      const ownAttrs=attrs+" "+svgOpen;
+      const explicit=/(logo|brand|wordmark|site.?identity|custom-logo|logotipo)/i.test(ownAttrs);
+      const excluded=/(sub.?arrow|arrow|chevron|caret|hamburger|menu|search|cart|close|icon|social|payment)/i.test(ownAttrs);
+      if(explicit&&!excluded)candidates.push({inlineSvg:svg,descriptor:ownAttrs+" logo"});
     }
     // Também captura SVGs inline explicitamente identificados por classes, IDs ou atributos de acessibilidade.
-    for (const match of html.matchAll(/<([\w-]+)\b([^>]*(?:logo|brand|wordmark)[^>]*)>[\s\S]{0,5000}?<svg\b[\s\S]*?<\/svg>/gi)) {
+    for (const match of html.matchAll(/<(a|div|span)\b([^>]*(?:logo|brand|wordmark|custom-logo)[^>]*)>[\s\S]{0,1200}?<svg\b[\s\S]*?<\/svg>/gi)) {
       const descriptor = match[2] || "";
-      if (/(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|payment|checkout|partner|social|sub.?arrow|chevron|hamburger|menu.?icon)/i.test(descriptor)) continue;
+      if (/(menu|arrow|chevron|caret|hamburger|search|cart|close|social|payment|partner)/i.test(descriptor)) continue;
       const svgMatch = match[0].match(/<svg\b[\s\S]*?<\/svg>/i);
       if (svgMatch) candidates.push({inlineSvg:svgMatch[0],descriptor});
     }
@@ -102,7 +73,7 @@ export default async function handler(req, res) {
       const a = attrsOf(tag);
       const descriptor = [a.alt,a.class,a.id,a.title,a.name,a.property,a.itemprop,a["aria-label"],a.href,a.src].filter(Boolean).join(" ");
       const inHeader = headerRanges.some(region => { const pos=html.indexOf(tag); return pos>=region.start && pos<region.end; });
-      for (const key of ["src","data-src","data-lazy-src","data-original","data-image","href","content"]) addCandidate(candidates,a[key],descriptor,finalUrl,(inHeader && /\.svg(?:[?#]|$)/i.test(a[key]||"")) || /(?:logo|brand|wordmark|horizontal|marca)[^/]*\.svg(?:[?#]|$)/i.test(a[key]||""));
+      for (const key of ["src","data-src","data-lazy-src","data-original","data-image","href","content"]) addCandidate(candidates,a[key],descriptor,finalUrl,/(logo|brand|wordmark|custom-logo|site.?identity|logotipo)/i.test(descriptor) || /(?:logo|brand|wordmark|horizontal|marca)[^/]*\.(?:svg|png)(?:[?#]|$)/i.test(a[key]||""));
       for (const key of ["srcset","data-srcset"]) if (a[key]) {
         for (const part of a[key].split(",")) addCandidate(candidates,part.trim().split(/\s+/)[0],descriptor,finalUrl);
       }
@@ -122,14 +93,26 @@ export default async function handler(req, res) {
         return r.ok ? (await r.text()).slice(0, 1_000_000) : "";
       } catch { return ""; }
     }));
-    // CSS background images, inline styles, Shopify theme JSON and escaped asset URLs.
-    const cssAndJson = [...(html.matchAll(/(?:url\(["']?)([^"'\)]+)|["']([^"']+\.(?:svg|png)(?:\?[^"']*)?)["']/gi))];
-    for (const css of stylesheets) cssAndJson.push(...css.matchAll(/(?:url\(["']?)([^"'\)]+)|["']([^"']+\.(?:svg|png)(?:\?[^"']*)?)["']/gi));
-    for (const m of cssAndJson) {
-      const raw = decodeHtml(m[1] || m[2] || "");
-      const cssIsSvg=/\.svg(?:[?#]|$)/i.test(raw);
-      const svgFilenameLooksLikeLogo=/(?:logo|brand|wordmark|horizontal|marca)[^/]*\.svg(?:[?#]|$)/i.test(raw);
-      if ((/(logo|brand|wordmark|horizontal|marca)/i.test(raw) || svgFilenameLooksLikeLogo || (cssIsSvg && stylesheets.some(sheet=>sheet.includes(raw)))) && !/(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|payment|checkout|partner|social)/i.test(raw)) addCandidate(candidates,raw,raw,finalUrl,cssIsSvg || svgFilenameLooksLikeLogo);
+    // CSS background images: só aceita se o seletor próximo identifica explicitamente a marca.
+    const scanCss = (cssText) => {
+      for (const match of cssText.matchAll(/([^{}]+)\{[^{}]*(?:background(?:-image)?\s*:\s*[^;}]*url\(["']?([^"')]+)|content\s*:\s*url\(["']?([^"')]+))[^{}]*\}/gi)) {
+        const selector=match[1]||"";
+        const raw=decodeHtml(match[2]||match[3]||"");
+        if (/(logo|brand|wordmark|custom-logo|site.?identity)/i.test(selector) &&
+            !/(menu|arrow|chevron|caret|hamburger|search|cart|close|social|payment|partner)/i.test(selector)) {
+          addCandidate(candidates,raw,selector,finalUrl,true);
+        }
+      }
+    };
+    scanCss(html);
+    for(const css of stylesheets) scanCss(css);
+    // Arquivos com nome explícito de logo podem ser encontrados mesmo em CMSs que escondem o asset do HTML.
+    const mediaSvgUrls=[...html.matchAll(/(?:https?:)?\/\/[^"'<> ]+\.svg(?:\?[^"'<> ]*)?|(?:\/[^"'<> ]+)+\.svg(?:\?[^"'<> ]*)?/gi)];
+    for(const m of mediaSvgUrls){
+      const raw=decodeHtml(m[0]);
+      if(/(?:logo|brand|wordmark|custom-logo|horizontal|marca)[^/]*\.svg(?:[?#]|$)/i.test(raw)){
+        addCandidate(candidates,raw,raw,finalUrl,true);
+      }
     }
     // WordPress e alguns CMSs publicam o logo em arquivos SVG cujo nome não contém "logo".
     // Detecta nomes comuns de variações horizontais/monocromáticas em URLs de mídia.
