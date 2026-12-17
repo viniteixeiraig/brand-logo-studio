@@ -89,14 +89,14 @@ export default async function handler(req, res) {
       const pos = html.indexOf(tag);
       const inHeader = headerRanges.some(r => pos >= r.start && pos < r.end);
       const localContext=html.slice(Math.max(0,pos-1800),Math.min(html.length,pos+tag.length+300));
-      const ancestorHints=[...localContext.matchAll(/(?:class|id|alt|aria-label)\\s*=\\s*["']([^"']+)["']/gi)].map(m=>m[1]).join(" ");
+      const ancestorHints=[...localContext.matchAll(/(?:class|id|alt|aria-label)\s*=\s*["']([^"']+)["']/gi)].map(m=>m[1]).filter(v=>/(header|branding|logo|brand|masthead|navbar|site-title|site-brand)/i.test(v)).join(" ");
       const descriptor = [a.alt,a.class,a.id,a.title,a.name,a.property,a.itemprop,a["aria-label"],a.href,a.src,ancestorHints].filter(Boolean).join(" ");
       const contextHeader=inHeader || /(site-header|header-inner|header-logo|navbar|masthead|branding|site-brand|custom-logo)/i.test(ancestorHints);
       for (const key of ["src","data-src","data-lazy-src","data-original","data-image","href","content"]) {
         addCandidate(candidates,a[key],descriptor,finalUrl,{inHeader:contextHeader});
       }
       for (const key of ["srcset","data-srcset"]) if (a[key]) {
-        for (const part of a[key].split(",")) addCandidate(candidates,part.trim().split(/\\s+/)[0],descriptor,finalUrl,{inHeader:contextHeader});
+        for (const part of a[key].split(",")) addCandidate(candidates,part.trim().split(/\s+/)[0],descriptor,finalUrl,{inHeader:contextHeader});
       }
     }
     const stylesheetUrls = [];
