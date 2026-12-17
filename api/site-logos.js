@@ -17,7 +17,7 @@ function attrsOf(tag) {
   for (const m of tag.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) attrs[m[1].toLowerCase()] = decodeHtml(m[2] ?? m[3] ?? m[4] ?? "");
   return attrs;
 }
-function addCandidate(list, raw, descriptor, pageUrl) {
+function addCandidate(list, raw, descriptor, pageUrl, force = false) {
   if (!raw) return;
   const url = absoluteUrl(raw.trim(), pageUrl);
   if (!url) return;
@@ -25,7 +25,7 @@ function addCandidate(list, raw, descriptor, pageUrl) {
   const isPng = /\.png(?:[?#]|$)/i.test(url) || /\.png(?:[?#]|$)/i.test(decodeHtml(raw));
   const looksLikeLogo = /(logo|brand|wordmark|site.?identity|header.?logo)/i.test(descriptor || "");
   const looksLikePaymentOrPartner = /(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|american.?express|payment|checkout|partner|social|instagram|facebook|tiktok|youtube)/i.test(descriptor || "") || /(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|payment|checkout|partner|social)/i.test(url);
-  if ((!isSvg && !isPng) || !looksLikeLogo || looksLikePaymentOrPartner) return;
+  if ((!isSvg && !isPng) || (!looksLikeLogo && !force) || looksLikePaymentOrPartner) return;
   list.push({ url, descriptor: descriptor || "", isSvg, isPng });
 }
 export default async function handler(req, res) {
@@ -45,19 +45,32 @@ export default async function handler(req, res) {
     const finalUrl = safeUrl(page.url);
     const html = (await page.text()).slice(0, 4_000_000);
     const candidates = [];
-    // SVGs inline: capture only when their surrounding markup identifies a brand/logo element.
+    // SVG inline dentro do cabeçalho/navegação: muitos sites não dão à marca uma classe "logo".
+    const headerRanges = [];
+    for (const match of html.matchAll(/<(header|nav)\b[^>]*>[\s\S]*?<\/\1>/gi)) headerRanges.push({start:match.index,end:match.index+match[0].length,html:match[0]});
+    for (const region of headerRanges) {
+      for (const svgMatch of region.html.matchAll(/<svg\b[\s\S]*?<\/svg>/gi)) {
+        const before = region.html.slice(Math.max(0,svgMatch.index-700),svgMatch.index);
+        const parent = [...before.matchAll(/<([\w-]+)\b([^>]*)>/g)].pop();
+        const descriptor = (parent?.[2] || "") + " header brand logo";
+        if (/(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|payment|checkout|partner|social)/i.test(descriptor)) continue;
+        candidates.push({inlineSvg:svgMatch[0],descriptor});
+      }
+    }
+    // Também captura SVGs inline explicitamente identificados por classes, IDs ou atributos de acessibilidade.
     for (const match of html.matchAll(/<([\w-]+)\b([^>]*(?:logo|brand|wordmark)[^>]*)>[\s\S]{0,5000}?<svg\b[\s\S]*?<\/svg>/gi)) {
       const descriptor = match[2] || "";
       if (/(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|payment|checkout|partner|social)/i.test(descriptor)) continue;
       const svgMatch = match[0].match(/<svg\b[\s\S]*?<\/svg>/i);
-      if (svgMatch) candidates.push({ inlineSvg: svgMatch[0], descriptor });
+      if (svgMatch) candidates.push({inlineSvg:svgMatch[0],descriptor});
     }
     // HTML image, source, link, meta and other tags, including lazy-loading attributes.
     const tags = html.match(/<(?:img|source|link|meta|image)\b[^>]*>/gi) || [];
     for (const tag of tags) {
       const a = attrsOf(tag);
       const descriptor = [a.alt,a.class,a.id,a.title,a.name,a.property,a.itemprop,a["aria-label"],a.href,a.src].filter(Boolean).join(" ");
-      for (const key of ["src","data-src","data-lazy-src","data-original","data-image","href","content"]) addCandidate(candidates,a[key],descriptor,finalUrl);
+      const inHeader = headerRanges.some(region => { const pos=html.indexOf(tag); return pos>=region.start && pos<region.end; });
+      for (const key of ["src","data-src","data-lazy-src","data-original","data-image","href","content"]) addCandidate(candidates,a[key],descriptor,finalUrl,inHeader && /\\.svg(?:[?#]|$)/i.test(a[key]||""));
       for (const key of ["srcset","data-srcset"]) if (a[key]) {
         for (const part of a[key].split(",")) addCandidate(candidates,part.trim().split(/\s+/)[0],descriptor,finalUrl);
       }
@@ -82,7 +95,8 @@ export default async function handler(req, res) {
     for (const css of stylesheets) cssAndJson.push(...css.matchAll(/(?:url\(["']?)([^"'\)]+)|["']([^"']+\.(?:svg|png)(?:\?[^"']*)?)["']/gi));
     for (const m of cssAndJson) {
       const raw = decodeHtml(m[1] || m[2] || "");
-      if (/(logo|brand|wordmark)/i.test(raw) && !/(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|payment|checkout|partner|social)/i.test(raw)) addCandidate(candidates,raw,raw,finalUrl);
+      const cssIsSvg=/\\.svg(?:[?#]|$)/i.test(raw);
+      if ((/(logo|brand|wordmark)/i.test(raw) || (cssIsSvg && stylesheets.some(sheet=>sheet.includes(raw)))) && !/(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|payment|checkout|partner|social)/i.test(raw)) addCandidate(candidates,raw,raw,finalUrl,cssIsSvg);
     }
     const uniqueInline = [...new Map(candidates.filter(x=>x.inlineSvg).map((x,i)=>[x.inlineSvg,{...x,id:"inline-"+i}])).values()];
     const uniqueUrls = [...new Map(candidates.filter(x=>x.url).map(x=>[x.url,x])).values()].slice(0,80);
@@ -104,7 +118,7 @@ export default async function handler(req, res) {
     }));
     const inlineResults = uniqueInline.map((item,i)=>({ id:"site-inline-"+i, title:item.descriptor.slice(0,90) || "Logo SVG incorporado", source:finalUrl.hostname, kind:"SVG do site informado", format:"svg", svg:item.inlineSvg, pageUrl:finalUrl.href, license:"Consulte os termos de uso da marca." }));
     const results = [...inlineResults,...hydrated.filter(Boolean)].slice(0,30);
-    return res.status(200).json({ results, page:finalUrl.href, scanned:{ htmlBytes:html.length, svgCandidates:results.length } });
+    return res.status(200).json({ results, page:finalUrl.href, scanned:{ htmlBytes:html.length, svgCandidates:results.length, headerSections:headerRanges.length, inlineSvgCandidates:uniqueInline.length } });
   } catch (error) {
     return res.status(502).json({ error: error.name === "AbortError" ? "O site demorou para responder." : "Não foi possível ler os logos desse site." });
   }
