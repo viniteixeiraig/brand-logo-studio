@@ -25,27 +25,38 @@ function App(){
  const simpleMatches = useMemo(()=>{
    if(!brand.trim()) return [];
    const q=clean(brand);
-   return Object.values(SimpleIcons).filter(x=>{if(!x||!x.title||!x.path)return false;const title=clean(x.title),slug=clean(x.slug||'');if(title===q||slug===q)return true;return q.length>=4&&(title.startsWith(q)||slug.startsWith(q));})
+   return Object.values(SimpleIcons).filter(x=>{if(!x||!x.title||!x.path)return false;const title=clean(x.title),slug=clean(x.slug||'');if(title===q||slug===q)return true;return q.length>=3&&(title.includes(q)||slug.includes(q)||q.includes(title));})
     .slice(0,12).map(x=>({id:'simple-'+x.slug,title:x.title,source:'Simple Icons',kind:'Símbolo vetorial',url:`https://cdn.jsdelivr.net/npm/simple-icons@v16/icons/${x.slug}.svg`,svg:`<svg role="img" width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="${x.path}"/></svg>`,license:'Consulte os termos e diretrizes da Simple Icons.'}));
  },[brand]);
  async function search(force=false){
    const name=brand.trim(); if(!name){setError('Digite o nome de uma marca para pesquisar.');return;}
    setLoading(true);setError('');setSelected(null);setResults([]);setRound(r=>r+1);
    try{
-     const q=domain.trim()?`"${name}" logo site:${domain.replace(/^https?:\/\//,'').replace(/\/$/,'')}`:`"${name}" logo`;
-     const variants = ['logo vector', 'brand mark vector', 'official logo symbol'];
-     const variant = variants[(round + (force ? 1 : 0)) % variants.length];
-     const commonsQ=`${q} ${variant} filetype:svg`;
-     const params=new URLSearchParams({action:'query',format:'json',origin:'*',generator:'search',gsrsearch:commonsQ,gsrnamespace:'6',gsrlimit:'30',prop:'imageinfo',iiprop:'url|mime|size|extmetadata'});
-     const response=await fetch(`https://commons.wikimedia.org/w/api.php?${params}`);
-     if(!response.ok) throw new Error('Não foi possível consultar a busca de imagens.');
-     const data=await response.json();
-     const pages=Object.values(data.query?.pages||{});
-     const commons=pages.map(p=>{const info=p.imageinfo?.[0];return info&&info.mime==='image/svg+xml'?{id:'commons-'+p.pageid,title:p.title.replace(/^File:/,''),source:'Wikimedia Commons',kind:'SVG vetorial',url:info.url,description:info.extmetadata?.ImageDescription?.value?.replace(/<[^>]*>/g,'')||'',license:info.extmetadata?.LicenseShortName?.value||'Licença não identificada',pageUrl:`https://commons.wikimedia.org/wiki/${encodeURIComponent(p.title.replace(/ /g,'_'))}`,size:info.size}:null}).filter(Boolean);
+     // Wikimedia Commons não entende operadores de busca web como site: e filetype:.
+     // Fazemos buscas simples em paralelo e filtramos os resultados pelo MIME real.
+     const domainHint=domain.trim().replace(/^https?:\\/\\//,'').replace(/\\/$/,'');
+     const baseQueries=[`${name} logo`,`${name} brand`,name];
+     const queries=force
+       ? [`${name} emblem`,`${name} symbol`,`${name} logo`]
+       : baseQueries;
+     const requests=await Promise.allSettled(queries.map(async term=>{
+       const params=new URLSearchParams({action:'query',format:'json',origin:'*',generator:'search',gsrsearch:term,gsrnamespace:'6',gsrlimit:'30',prop:'imageinfo',iiprop:'url|mime|size|extmetadata'});
+       const response=await fetch(`https://commons.wikimedia.org/w/api.php?${params}`);
+       if(!response.ok)throw new Error('Falha na consulta ao Wikimedia Commons.');
+       const data=await response.json();
+       return Object.values(data.query?.pages||{});
+     }));
+     const pages=requests.flatMap(r=>r.status==='fulfilled'?r.value:[]);
+     const commons=pages.map(p=>{
+       const info=p.imageinfo?.[0];
+       if(!info||info.mime!=='image/svg+xml')return null;
+       const title=p.title.replace(/^File:/,'');
+       return {id:'commons-'+p.pageid,title,source:'Wikimedia Commons',kind:'SVG vetorial',url:info.url,description:info.extmetadata?.ImageDescription?.value?.replace(/<[^>]*>/g,'')||'',license:info.extmetadata?.LicenseShortName?.value||'Licença não identificada',pageUrl:`https://commons.wikimedia.org/wiki/${encodeURIComponent(p.title.replace(/ /g,'_'))}`,size:info.size,domainHint};
+     }).filter(Boolean);
      const combined=[...simpleMatches,...commons];
      const unique=combined.filter((v,i,a)=>a.findIndex(x=>x.url===v.url)===i);
      setResults(unique);
-     if(!unique.length)setError('Nenhum SVG foi encontrado nas fontes consultadas. Tente informar o domínio oficial ou fazer uma nova busca.');
+     if(!unique.length)setError('Não encontramos SVG para essa marca nas fontes atuais. Tente o nome completo ou confira a grafia. A busca agora consulta também variações do nome no Wikimedia Commons.');
      setHistory(h=>[{name,domain:domain.trim(),at:new Date().toLocaleString('pt-BR'),count:unique.length},...h].slice(0,8));
    }catch(e){setError(e.message||'Erro ao pesquisar.');setResults(simpleMatches);}
    finally{setLoading(false);}
