@@ -32,12 +32,26 @@ function App(){
    const name=brand.trim(); if(!name){setError('Digite o nome de uma marca para pesquisar.');return;}
    setLoading(true);setError('');setSelected(null);setResults([]);setRound(r=>r+1);
    try{
-     // Wikimedia Commons não entende operadores de busca web como site: e filetype:.
-     // Fazemos buscas simples em paralelo e filtramos os resultados pelo MIME real.
-     const domainHint=domain.trim().replace(/^https?:\/\//,'').replace(/\/$/,'');
-     const baseQueries=[`${name} logo`,`${name} brand`,name];
+     // Quando o usuário informa o site, consultamos a própria página para localizar SVGs oficiais.
+     let officialSiteResults=[];
+     let hostname="";
+     if(domain.trim()){
+       let siteUrl;
+       try { siteUrl=new URL(/^https?:\\/\\//i.test(domain.trim())?domain.trim():`https://${domain.trim()}`); }
+       catch { throw new Error("Confira a URL do site. Exemplo: https://www.bliz.com/en-it"); }
+       hostname=siteUrl.hostname.replace(/^www\\./i,"");
+       try {
+         const siteResponse=await fetch(`/api/site-logos?url=${encodeURIComponent(siteUrl.href)}`);
+         const siteData=await siteResponse.json();
+         if(siteResponse.ok) officialSiteResults=(siteData.results||[]).map((item,i)=>({...item,id:item.id||`official-${i}`,kind:"SVG do site informado"}));
+       } catch(e) { console.warn("Não foi possível consultar os logos do site:",e); }
+     }
+     // Wikimedia Commons recebe consultas simples; o domínio também entra como termo de busca.
+     const baseQueries=hostname
+       ? [`${name} ${hostname} logo`,`${hostname} brand logo`,`${name} logo`]
+       : [`${name} logo`,`${name} brand`,name];
      const queries=force
-       ? [`${name} emblem`,`${name} symbol`,`${name} logo`]
+       ? [`${name} ${hostname} emblem`,`${name} ${hostname} symbol`,`${name} logo`]
        : baseQueries;
      const requests=await Promise.allSettled(queries.map(async term=>{
        const params=new URLSearchParams({action:'query',format:'json',origin:'*',generator:'search',gsrsearch:term,gsrnamespace:'6',gsrlimit:'30',prop:'imageinfo',iiprop:'url|mime|size|extmetadata'});
@@ -51,12 +65,12 @@ function App(){
        const info=p.imageinfo?.[0];
        if(!info||info.mime!=='image/svg+xml')return null;
        const title=p.title.replace(/^File:/,'');
-       return {id:'commons-'+p.pageid,title,source:'Wikimedia Commons',kind:'SVG vetorial',url:info.url,description:info.extmetadata?.ImageDescription?.value?.replace(/<[^>]*>/g,'')||'',license:info.extmetadata?.LicenseShortName?.value||'Licença não identificada',pageUrl:`https://commons.wikimedia.org/wiki/${encodeURIComponent(p.title.replace(/ /g,'_'))}`,size:info.size,domainHint};
+       return {id:'commons-'+p.pageid,title,source:'Wikimedia Commons',kind:'SVG vetorial',url:info.url,description:info.extmetadata?.ImageDescription?.value?.replace(/<[^>]*>/g,'')||'',license:info.extmetadata?.LicenseShortName?.value||'Licença não identificada',pageUrl:`https://commons.wikimedia.org/wiki/${encodeURIComponent(p.title.replace(/ /g,'_'))}`,size:info.size};
      }).filter(Boolean);
-     const combined=[...simpleMatches,...commons];
+     const combined=[...officialSiteResults,...simpleMatches,...commons];
      const unique=combined.filter((v,i,a)=>a.findIndex(x=>x.url===v.url)===i);
      setResults(unique);
-     if(!unique.length)setError('Não encontramos SVG para essa marca nas fontes atuais. Tente o nome completo ou confira a grafia. A busca agora consulta também variações do nome no Wikimedia Commons.');
+     if(!unique.length)setError(domain.trim()?'Não encontramos SVG extraível no site informado nem nas fontes vetoriais públicas. O site pode carregar o logo por CSS, JavaScript ou formato raster.':'Não encontramos SVG para essa marca nas fontes atuais. Tente informar o site oficial para buscar diretamente nele.');
      setHistory(h=>[{name,domain:domain.trim(),at:new Date().toLocaleString('pt-BR'),count:unique.length},...h].slice(0,8));
    }catch(e){setError(e.message||'Erro ao pesquisar.');setResults(simpleMatches);}
    finally{setLoading(false);}
