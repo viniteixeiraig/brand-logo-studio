@@ -22,10 +22,11 @@ function addCandidate(list, raw, descriptor, pageUrl) {
   const url = absoluteUrl(raw.trim(), pageUrl);
   if (!url) return;
   const isSvg = /\.svg(?:[?#]|$)/i.test(url) || /\.svg(?:[?#]|$)/i.test(decodeHtml(raw));
+  const isPng = /\.png(?:[?#]|$)/i.test(url) || /\.png(?:[?#]|$)/i.test(decodeHtml(raw));
   const looksLikeLogo = /(logo|brand|wordmark|site.?identity|header.?logo)/i.test(descriptor || "");
   const looksLikePaymentOrPartner = /(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|american.?express|payment|checkout|partner|social|instagram|facebook|tiktok|youtube)/i.test(descriptor || "") || /(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|payment|checkout|partner|social)/i.test(url);
-  if (!isSvg || !looksLikeLogo || looksLikePaymentOrPartner) return;
-  list.push({ url, descriptor: descriptor || "", isSvg });
+  if ((!isSvg && !isPng) || !looksLikeLogo || looksLikePaymentOrPartner) return;
+  list.push({ url, descriptor: descriptor || "", isSvg, isPng });
 }
 export default async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -77,8 +78,8 @@ export default async function handler(req, res) {
       } catch { return ""; }
     }));
     // CSS background images, inline styles, Shopify theme JSON and escaped asset URLs.
-    const cssAndJson = [...(html.matchAll(/(?:url\(["']?)([^"'\)]+)|["']([^"']+\.(?:svg)(?:\?[^"']*)?)["']/gi))];
-    for (const css of stylesheets) cssAndJson.push(...css.matchAll(/(?:url\(["']?)([^"'\)]+)|["']([^"']+\.(?:svg)(?:\?[^"']*)?)["']/gi));
+    const cssAndJson = [...(html.matchAll(/(?:url\(["']?)([^"'\)]+)|["']([^"']+\.(?:svg|png)(?:\?[^"']*)?)["']/gi))];
+    for (const css of stylesheets) cssAndJson.push(...css.matchAll(/(?:url\(["']?)([^"'\)]+)|["']([^"']+\.(?:svg|png)(?:\?[^"']*)?)["']/gi));
     for (const m of cssAndJson) {
       const raw = decodeHtml(m[1] || m[2] || "");
       if (/(logo|brand|wordmark)/i.test(raw) && !/(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|payment|checkout|partner|social)/i.test(raw)) addCandidate(candidates,raw,raw,finalUrl);
@@ -90,13 +91,18 @@ export default async function handler(req, res) {
         const r = await fetch(item.url, { headers: { "User-Agent": "Mozilla/5.0 (compatible; BrandLogoStudio/1.0)", "Accept": "image/svg+xml,*/*" } });
         if (!r.ok) return null;
         const type = (r.headers.get("content-type") || "").toLowerCase();
-        if (!item.isSvg && !type.includes("image/svg+xml")) return null;
+        if (item.isPng || type.includes("image/png")) {
+          const bytes = new Uint8Array(await r.arrayBuffer());
+          if (bytes.length < 8 || bytes[0] !== 137 || bytes[1] !== 80 || bytes[2] !== 78 || bytes[3] !== 71) return null;
+          return { id:"site-"+item.url, title:item.descriptor.slice(0,90) || "Logo PNG do site oficial", source:finalUrl.hostname, kind:"PNG do site informado", format:"png", url:item.url, pageUrl:finalUrl.href, license:"Consulte os termos de uso da marca." };
+        }
+        if (!type.includes("image/svg+xml") && !item.isSvg) return null;
         const svg = await r.text();
         if (!/<svg[\s>]/i.test(svg) || /<script[\s>]/i.test(svg) || /<image[\s>]/i.test(svg)) return null;
-        return { id:"site-"+item.url, title:item.descriptor.slice(0,90) || "Logo do site oficial", source:finalUrl.hostname, kind:"SVG do site informado", url:item.url, svg, pageUrl:finalUrl.href, license:"Consulte os termos de uso da marca." };
+        return { id:"site-"+item.url, title:item.descriptor.slice(0,90) || "Logo do site oficial", source:finalUrl.hostname, kind:"SVG do site informado", format:"svg", url:item.url, svg, pageUrl:finalUrl.href, license:"Consulte os termos de uso da marca." };
       } catch { return null; }
     }));
-    const inlineResults = uniqueInline.map((item,i)=>({ id:"site-inline-"+i, title:item.descriptor.slice(0,90) || "Logo SVG incorporado", source:finalUrl.hostname, kind:"SVG do site informado", svg:item.inlineSvg, pageUrl:finalUrl.href, license:"Consulte os termos de uso da marca." }));
+    const inlineResults = uniqueInline.map((item,i)=>({ id:"site-inline-"+i, title:item.descriptor.slice(0,90) || "Logo SVG incorporado", source:finalUrl.hostname, kind:"SVG do site informado", format:"svg", svg:item.inlineSvg, pageUrl:finalUrl.href, license:"Consulte os termos de uso da marca." }));
     const results = [...inlineResults,...hydrated.filter(Boolean)].slice(0,30);
     return res.status(200).json({ results, page:finalUrl.href, scanned:{ htmlBytes:html.length, svgCandidates:results.length } });
   } catch (error) {
