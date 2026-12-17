@@ -9,12 +9,24 @@ const clean = (s='') => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f
 const slugify = (s='') => clean(s).replace(/\s+/g,'');
 const esc = (s='') => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]));
 function recolorSvg(svg, color) {
-  let out = svg.replace(/<\?xml[^>]*\?>/gi,'').replace(/<!DOCTYPE[^>]*>/gi,'');
-  out = out.replace(/\s(fill|stroke)=(['"])(?!none|url\()#[0-9a-f]{3,8}\2/gi, ` $1="${color}"`)
-    .replace(/\s(fill|stroke)=(['"])(?!none|url\()[a-z]+\2/gi, ` $1="${color}"`);
-  if (!/\bviewBox\s*=/.test(out)) out = out.replace('<svg', '<svg viewBox="0 0 1000 1000"');
-  out = out.replace('<svg', `<svg fill="${color}"`);
-  return out;
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(svg, 'image/svg+xml');
+  if (doc.querySelector('parsererror') || !doc.documentElement || doc.documentElement.tagName.toLowerCase() !== 'svg') {
+    throw new Error('O SVG selecionado está malformado e não pode ser exportado.');
+  }
+  const root = doc.documentElement;
+  if (!root.getAttribute('xmlns')) root.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  root.setAttribute('fill', color);
+  root.querySelectorAll('path,rect,circle,ellipse,polygon,polyline,line,text,use').forEach(node => {
+    const fill = node.getAttribute('fill');
+    const stroke = node.getAttribute('stroke');
+    if (!fill || !['none','transparent'].includes(fill.toLowerCase()) && !fill.startsWith('url(')) node.setAttribute('fill', color);
+    if (stroke && !['none','transparent'].includes(stroke.toLowerCase()) && !stroke.startsWith('url(')) node.setAttribute('stroke', color);
+    const style = node.getAttribute('style');
+    if (style) node.setAttribute('style', style.replace(/(fill|stroke)\\s*:\\s*(?!none|url\\()[^;]+/gi, `$1:${color}`));
+  });
+  const serializer = new XMLSerializer();
+  return '<?xml version="1.0" encoding="UTF-8"?>\\n' + serializer.serializeToString(doc);
 }
 function svgBlob(svg) { return new Blob([svg], {type:'image/svg+xml;charset=utf-8'}); }
 function downloadBlob(blob, name) { const url=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(url),1500); }
@@ -72,10 +84,10 @@ function App(){
        const title=p.title.replace(/^File:/,'');
        return {id:'commons-'+p.pageid,title,source:'Wikimedia Commons',kind:'SVG vetorial',url:info.url,description:info.extmetadata?.ImageDescription?.value?.replace(/<[^>]*>/g,'')||'',license:info.extmetadata?.LicenseShortName?.value||'Licença não identificada',pageUrl:`https://commons.wikimedia.org/wiki/${encodeURIComponent(p.title.replace(/ /g,'_'))}`,size:info.size};
      }).filter(Boolean);
-     const combined=[...officialSiteResults,...simpleMatches,...commons];
+     const combined=domain.trim()?officialSiteResults:[...simpleMatches,...commons];
      const unique=combined.filter((v,i,a)=>a.findIndex(x=>x.url===v.url)===i);
      setResults(unique);
-     if(!unique.length)setError(domain.trim()?'Não encontramos SVG extraível no site informado nem nas fontes vetoriais públicas. O site pode carregar o logo por CSS, JavaScript ou formato raster.':'Não encontramos SVG para essa marca nas fontes atuais. Tente informar o site oficial para buscar diretamente nele.');
+     if(!unique.length)setError(domain.trim()?'O site foi consultado, mas não encontramos um SVG identificado como logo principal da empresa. Não exibimos ícones de pagamento ou outros SVGs do site como se fossem o logo.':'Não encontramos SVG para essa marca nas fontes atuais. Tente informar o site oficial para buscar diretamente nele.');
      setHistory(h=>[{name,domain:domain.trim(),at:new Date().toLocaleString('pt-BR'),count:unique.length},...h].slice(0,8));
    }catch(e){setError(e.message||'Erro ao pesquisar.');setResults(simpleMatches);}
    finally{setLoading(false);}
@@ -87,7 +99,7 @@ function App(){
      setSelected({...item,svg});
    }catch(e){setError(e.message);}
  }
- function saveVersion(color){if(!selected)return;const svg=recolorSvg(selected.svg,color);downloadBlob(svgBlob(svg),`${slugify(brand||selected.title)}-${color==='#000000'?'preto':'branco'}.svg`);}
+ function saveVersion(color){if(!selected)return;try{const svg=recolorSvg(selected.svg,color);downloadBlob(svgBlob(svg),`${slugify(brand||selected.title)}-${color==='#000000'?'preto':'branco'}.svg`);}catch(e){setError(e.message||'Não foi possível exportar este SVG.');}}
  async function saveBoth(){if(!selected)return;setBusyDownload(true);try{const zip=new JSZip();zip.file(`${slugify(brand||selected.title)}-preto.svg`,recolorSvg(selected.svg,'#000000'));zip.file(`${slugify(brand||selected.title)}-branco.svg`,recolorSvg(selected.svg,'#FFFFFF'));const blob=await zip.generateAsync({type:'blob'});downloadBlob(blob,`${slugify(brand||selected.title)}-logos-svg.zip`);}catch(e){setError('Não foi possível gerar o ZIP. Baixe os SVGs individualmente.');}finally{setBusyDownload(false);}}
  return <div className="app-shell">
   <aside className="sidebar"><div className="brandmark"><div className="mark">M</div><div><b>MarcaVetorial</b><small>BRAND LOGO STUDIO</small></div></div><div className="side-label">FERRAMENTA</div><button className="nav active"><Search size={17}/> Buscar logos</button><button className="nav" onClick={()=>setTab('history')}><History size={17}/> Histórico</button><div className="side-bottom"><div className="side-tip"><Sparkles size={16}/><b>Feito para produção</b><p>Priorize arquivos vetoriais originais para impressão e materiais profissionais.</p></div><small>VERSÃO 1.0 · INDEPENDENTE</small></div></aside>
