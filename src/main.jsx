@@ -25,8 +25,8 @@ function App(){
  const simpleMatches = useMemo(()=>{
    if(!brand.trim()) return [];
    const q=clean(brand);
-   return Object.values(SimpleIcons).filter(x=>x && x.title && x.path && (clean(x.title).includes(q)||clean(x.slug||'').includes(q)||q.includes(clean(x.title))))
-    .slice(0,12).map(x=>({id:'simple-'+x.slug,title:x.title,source:'Simple Icons',kind:'Símbolo vetorial',url:`https://cdn.jsdelivr.net/npm/simple-icons@v16/icons/${x.slug}.svg`,svg:`<svg role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="${x.path}"/></svg>`,license:'Consulte os termos e diretrizes da Simple Icons.'}));
+   return Object.values(SimpleIcons).filter(x=>{if(!x||!x.title||!x.path)return false;const title=clean(x.title),slug=clean(x.slug||'');if(title===q||slug===q)return true;return q.length>=4&&(title.startsWith(q)||slug.startsWith(q));})
+    .slice(0,12).map(x=>({id:'simple-'+x.slug,title:x.title,source:'Simple Icons',kind:'Símbolo vetorial',url:`https://cdn.jsdelivr.net/npm/simple-icons@v16/icons/${x.slug}.svg`,svg:`<svg role="img" width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="${x.path}"/></svg>`,license:'Consulte os termos e diretrizes da Simple Icons.'}));
  },[brand]);
  async function search(force=false){
    const name=brand.trim(); if(!name){setError('Digite o nome de uma marca para pesquisar.');return;}
