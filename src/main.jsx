@@ -41,41 +41,52 @@ function svgBlob(svg) { return new Blob([svg], {type:'image/svg+xml;charset=utf-
 function downloadBlob(blob, name) { const url=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(url),1500); }
 function validSvg(text) { return /<svg[\s>]/i.test(text) && !/<script[\s>]/i.test(text); }
 const pngProxy = item => `/api/logo-image?url=${encodeURIComponent(item.url)}`;
-function PngColorPreview({ item, color }) {
- const [src,setSrc]=useState('');
- useEffect(()=>{
-   let objectUrl;
-   let active=true;
-   (async()=>{
-     try {
-       const response=await fetch(pngProxy(item));
-       if(!response.ok) throw new Error('Falha ao carregar PNG');
-       const bitmap=await createImageBitmap(await response.blob());
-       const canvas=document.createElement('canvas'); canvas.width=bitmap.width; canvas.height=bitmap.height;
-       const ctx=canvas.getContext('2d'); ctx.drawImage(bitmap,0,0);
-       const pixels=ctx.getImageData(0,0,canvas.width,canvas.height);
-       const rgb=color==='#FFFFFF'?[255,255,255]:[0,0,0];
-       for(let i=0;i<pixels.data.length;i+=4){if(pixels.data[i+3]>0){pixels.data[i]=rgb[0];pixels.data[i+1]=rgb[1];pixels.data[i+2]=rgb[2];}}
-       ctx.putImageData(pixels,0,0);
-       const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
-       if(blob&&active){objectUrl=URL.createObjectURL(blob);setSrc(objectUrl);}
-     } catch(e){console.warn(e);}
-   })();
-   return ()=>{active=false;if(objectUrl)URL.revokeObjectURL(objectUrl);};
- },[item.url,color]);
- return <img src={src||pngProxy(item)} alt={color==='#FFFFFF'?'Versão branca':'Versão preta'}/>;
+function removePngBackground(imageData, tolerance=42) {
+ const {data,width,height}=imageData;
+ const seen=new Uint8Array(width*height);
+ const queue=new Int32Array(width*height);
+ let head=0,tail=0;
+ const seed=(idx)=>{if(!seen[idx]){seen[idx]=1;queue[tail++]=idx;}};
+ for(let x=0;x<width;x++){seed(x);seed((height-1)*width+x);}
+ for(let y=0;y<height;y++){seed(y*width);seed(y*width+width-1);}
+ const edgeSamples=[];
+ for(let i=0;i<tail;i++){const p=queue[i]*4;if(data[p+3]>0)edgeSamples.push([data[p],data[p+1],data[p+2]]);}
+ if(!edgeSamples.length)return imageData;
+ const avg=edgeSamples.reduce((a,c)=>[a[0]+c[0],a[1]+c[1],a[2]+c[2]],[0,0,0]).map(v=>v/edgeSamples.length);
+ const threshold=tolerance*tolerance*3;
+ while(head<tail){
+   const idx=queue[head++],x=idx%width,y=(idx/width)|0,p=idx*4;
+   const dr=data[p]-avg[0],dg=data[p+1]-avg[1],db=data[p+2]-avg[2];
+   if(data[p+3]===0 || dr*dr+dg*dg+db*db<=threshold){
+     data[p+3]=0;
+     if(x>0)seed(idx-1);if(x<width-1)seed(idx+1);if(y>0)seed(idx-width);if(y<height-1)seed(idx+width);
+   }
+ }
+ return imageData;
 }
-async function recolorPng(item,color) {
+async function makePngVariant(item, variant) {
  const response=await fetch(pngProxy(item));
  if(!response.ok)throw new Error('Não foi possível carregar o PNG original.');
  const bitmap=await createImageBitmap(await response.blob());
  const canvas=document.createElement('canvas');canvas.width=bitmap.width;canvas.height=bitmap.height;
- const ctx=canvas.getContext('2d');ctx.drawImage(bitmap,0,0);
- const pixels=ctx.getImageData(0,0,canvas.width,canvas.height);
- const rgb=color==='#FFFFFF'?[255,255,255]:[0,0,0];
- for(let i=0;i<pixels.data.length;i+=4){if(pixels.data[i+3]>0){pixels.data[i]=rgb[0];pixels.data[i+1]=rgb[1];pixels.data[i+2]=rgb[2];}}
+ const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(bitmap,0,0);
+ let pixels=ctx.getImageData(0,0,canvas.width,canvas.height);
+ if(variant==='transparent')pixels=removePngBackground(pixels);
+ if(variant==='black'||variant==='white'){
+   const rgb=variant==='white'?[255,255,255]:[0,0,0];
+   for(let i=0;i<pixels.data.length;i+=4){if(pixels.data[i+3]>0){pixels.data[i]=rgb[0];pixels.data[i+1]=rgb[1];pixels.data[i+2]=rgb[2];}}
+ }
  ctx.putImageData(pixels,0,0);
  return await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+}
+function PngVariantPreview({item,variant}) {
+ const [src,setSrc]=useState('');
+ useEffect(()=>{
+   let objectUrl,active=true;
+   makePngVariant(item,variant).then(blob=>{if(blob&&active){objectUrl=URL.createObjectURL(blob);setSrc(objectUrl);}}).catch(console.warn);
+   return ()=>{active=false;if(objectUrl)URL.revokeObjectURL(objectUrl);};
+ },[item.url,variant]);
+ return <img src={src||pngProxy(item)} alt={variant==='original'?'Logo original':variant==='transparent'?'Logo sem fundo':variant==='black'?'Logo preto':'Logo branco'}/>;
 }
 
 function App(){
@@ -148,23 +159,35 @@ function App(){
      setSelected({...item,format:'svg',svg});
    }catch(e){setError(e.message);}
  }
- async function saveVersion(color){
+ async function saveVariant(variant){
    if(!selected)return;
    try{
-     const suffix=color==='#000000'?'preto':'branco';
-     if(selected.format==='png'){const blob=await recolorPng(selected,color);if(!blob)throw new Error('Não foi possível gerar o PNG.');downloadBlob(blob,`${slugify(brand||selected.title)}-${suffix}.png`);}
-     else {const svg=recolorSvg(selected.svg,color);downloadBlob(svgBlob(svg),`${slugify(brand||selected.title)}-${suffix}.svg`);}
-   }catch(e){setError(e.message||'Não foi possível exportar este arquivo.');}
+     const suffix={original:'original',transparent:'sem-fundo',black:'preto',white:'branco'}[variant];
+     if(selected.format==='png'){
+       const blob=await makePngVariant(selected,variant);
+       if(!blob)throw new Error('Não foi possível gerar o PNG.');
+       downloadBlob(blob,`${slugify(brand||selected.title)}-${suffix}.png`);
+     } else {
+       const svg=variant==='black'?recolorSvg(selected.svg,'#000000'):variant==='white'?recolorSvg(selected.svg,'#FFFFFF'):selected.svg;
+       downloadBlob(svgBlob(svg),`${slugify(brand||selected.title)}-${suffix}.svg`);
+     }
+   }catch(e){setError(e.message||'Não foi possível exportar esta versão.');}
  }
- async function saveBoth(){
+ async function saveAll(){
    if(!selected)return;setBusyDownload(true);
    try{
-     const zip=new JSZip();const ext=selected.format==='png'?'png':'svg';
-     for(const [color,suffix] of [['#000000','preto'],['#FFFFFF','branco']]){
-       const blob=selected.format==='png'?await recolorPng(selected,color):svgBlob(recolorSvg(selected.svg,color));
-       zip.file(`${slugify(brand||selected.title)}-${suffix}.${ext}`,blob);
+     const zip=new JSZip(),ext=selected.format==='png'?'png':'svg';
+     for(const variant of ['original','transparent','black','white']){
+       let blob;
+       if(selected.format==='png')blob=await makePngVariant(selected,variant);
+       else {
+         const svg=variant==='black'?recolorSvg(selected.svg,'#000000'):variant==='white'?recolorSvg(selected.svg,'#FFFFFF'):selected.svg;
+         blob=svgBlob(svg);
+       }
+       zip.file(`${slugify(brand||selected.title)}-${{original:'original',transparent:'sem-fundo',black:'preto',white:'branco'}[variant]}.${ext}`,blob);
      }
-     const blob=await zip.generateAsync({type:'blob'});downloadBlob(blob,`${slugify(brand||selected.title)}-logos-${ext}.zip`);
+     const blob=await zip.generateAsync({type:'blob'});
+     downloadBlob(blob,`${slugify(brand||selected.title)}-4-versoes.zip`);
    }catch(e){setError(e.message||'Não foi possível gerar o ZIP.');}finally{setBusyDownload(false);}
  }
  return <div className="app-shell">
@@ -177,7 +200,12 @@ function App(){
    {(results.length>0||loading)&&<div className="results-section"><div className="section-title"><div><span className="step">02</span><h2>Resultados encontrados</h2><p>{results.length} arquivos encontrados · SVG e PNG · selecione para visualizar</p></div><button className="outline-btn" onClick={()=>search(true)} disabled={loading}><RefreshCw size={16}/> Nova busca</button></div>
     {loading?<div className="loading"><span className="spinner dark"/> Pesquisando em fontes vetoriais...</div>:<div className="result-grid">{results.map(item=><button className={`result-card ${selected?.id===item.id?'chosen':''}`} key={item.id} onClick={()=>choose(item)}><div className="logo-preview"><img src={item.format==='png'?pngProxy(item):(item.svg?`data:image/svg+xml,${encodeURIComponent(item.svg)}`:item.url)} alt={item.title} onError={e=>e.currentTarget.style.opacity=.2}/></div><div className="result-info"><b title={item.title}>{item.title}</b><small>{item.source} · {item.kind}</small></div>{selected?.id===item.id?<span className="selected-check"><Check size={14}/></span>:<span className="select-arrow">↗</span>}</button>)}</div>}
    </div>}
-   {selected&&<div className="editor-section"><div className="section-title"><div><span className="step">03</span><h2>Preparar arquivos</h2><p>Logo selecionado: <b>{selected.title}</b></p></div><span className="verified"><Check size={14}/> {selected.format==='png'?'PNG original':'SVG validado'}</span></div><div className="workspace"><div className="source-card"><div className="source-head"><b>Logo original selecionado</b><a href={selected.pageUrl||selected.url} target="_blank" rel="noreferrer">Ver fonte <ExternalLink size={13}/></a></div><div className="source-preview"><img src={selected.format==='png'?pngProxy(selected):`data:image/svg+xml,${encodeURIComponent(selected.svg)}`} alt="Logo original"/></div><div className="source-meta"><span>{selected.source}</span><span>{selected.license}</span></div></div><div className="exports"><b>Versões para download</b><p>Escolha a versão preta ou branca. PNG mantém transparência; SVG permanece vetorial.</p><div className="export-previews"><div className="export-tile"><div className="checker">{selected.format==='png'?<PngColorPreview item={selected} color="#000000"/>:<img src={`data:image/svg+xml,${encodeURIComponent(recolorSvg(selected.svg,'#000000'))}`} alt="Versão preta"/>}</div><b>Preto</b><small>#000000 · {selected.format.toUpperCase()}</small><button onClick={()=>saveVersion('#000000')}><Download size={15}/> Baixar {selected.format.toUpperCase()}</button></div><div className="export-tile"><div className="dark-checker">{selected.format==='png'?<PngColorPreview item={selected} color="#FFFFFF"/>:<img src={`data:image/svg+xml,${encodeURIComponent(recolorSvg(selected.svg,'#FFFFFF'))}`} alt="Versão branca"/>}</div><b>Branco</b><small>#FFFFFF · {selected.format.toUpperCase()}</small><button onClick={()=>saveVersion('#FFFFFF')}><Download size={15}/> Baixar {selected.format.toUpperCase()}</button></div></div><button className="zip-btn" onClick={saveBoth} disabled={busyDownload}><Package size={17}/>{busyDownload?'Preparando arquivos...':'Baixar as duas versões'}</button><small className="note">Os dois arquivos serão reunidos em um único ZIP, no formato original selecionado.</small></div></div></div>}
+   {selected&&<div className="editor-section"><div className="section-title"><div><span className="step">03</span><h2>Preparar arquivos</h2><p>Logo selecionado: <b>{selected.title}</b></p></div><span className="verified"><Check size={14}/> {selected.format==='png'?'PNG original':'SVG validado'}</span></div><div className="workspace"><div className="source-card"><div className="source-head"><b>Logo original selecionado</b><a href={selected.pageUrl||selected.url} target="_blank" rel="noreferrer">Ver fonte <ExternalLink size={13}/></a></div><div className="source-preview"><img src={selected.format==='png'?pngProxy(selected):`data:image/svg+xml,${encodeURIComponent(selected.svg)}`} alt="Logo original"/></div><div className="source-meta"><span>{selected.source}</span><span>{selected.license}</span></div></div><div className="exports"><b>Quatro versões do logo</b><p>Original, sem fundo, preto e branco. O arquivo mantém o formato de origem.</p><div className="export-previews four-variants">
+      <div className="export-tile"><div className="checker">{selected.format==='png'?<PngVariantPreview item={selected} variant="original"/>:<img src={`data:image/svg+xml,${encodeURIComponent(selected.svg)}`} alt="Logo original"/>}</div><b>Original</b><small>Arquivo como encontrado</small><button onClick={()=>saveVariant('original')}><Download size={15}/> Baixar original</button></div>
+      <div className="export-tile"><div className="checker">{selected.format==='png'?<PngVariantPreview item={selected} variant="transparent"/>:<img src={`data:image/svg+xml,${encodeURIComponent(selected.svg)}`} alt="Logo sem fundo"/>}</div><b>Sem fundo</b><small>Fundo transparente</small><button onClick={()=>saveVariant('transparent')}><Download size={15}/> Baixar sem fundo</button></div>
+      <div className="export-tile"><div className="checker">{selected.format==='png'?<PngVariantPreview item={selected} variant="black"/>:<img src={`data:image/svg+xml,${encodeURIComponent(recolorSvg(selected.svg,'#000000'))}`} alt="Logo preto"/>}</div><b>Preto</b><small>#000000</small><button onClick={()=>saveVariant('black')}><Download size={15}/> Baixar preto</button></div>
+      <div className="export-tile"><div className="dark-checker">{selected.format==='png'?<PngVariantPreview item={selected} variant="white"/>:<img src={`data:image/svg+xml,${encodeURIComponent(recolorSvg(selected.svg,'#FFFFFF'))}`} alt="Logo branco"/>}</div><b>Branco</b><small>#FFFFFF</small><button onClick={()=>saveVariant('white')}><Download size={15}/> Baixar branco</button></div>
+     </div><button className="zip-btn" onClick={saveAll} disabled={busyDownload}><Package size={17}/>{busyDownload?'Preparando arquivos...':'Baixar as quatro versões'}</button><small className="note">As quatro versões serão reunidas em um único ZIP.</small></div></div></div>}
    <div className="disclaimer"><AlertCircle size={16}/><p><b>Importante sobre qualidade:</b> o sistema aceita apenas SVGs válidos das fontes consultadas. Um arquivo SVG pode conter uma imagem raster incorporada; por isso, a validação do formato não garante que todo desenho seja composto por caminhos vetoriais. Confira o resultado antes de usar em materiais finais. Verifique também a licença e as diretrizes de cada marca.</p></div>
   </section>}
   <footer>MarcaVetorial <span>·</span> Ferramenta independente para pesquisa e preparação de logos.</footer></main></div>
