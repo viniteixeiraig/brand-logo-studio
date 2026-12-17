@@ -21,7 +21,7 @@ function downloadBlob(blob, name) { const url=URL.createObjectURL(blob); const a
 function validSvg(text) { return /<svg[\s>]/i.test(text) && !/<script[\s>]/i.test(text); }
 
 function App(){
- const [brand,setBrand]=useState(''); const [domain,setDomain]=useState(''); const [results,setResults]=useState([]); const [selected,setSelected]=useState(null); const [loading,setLoading]=useState(false); const [error,setError]=useState(''); const [round,setRound]=useState(0); const [history,setHistory]=useState([]); const [tab,setTab]=useState('all'); const [busyDownload,setBusyDownload]=useState(false);
+ const [brand,setBrand]=useState(''); const [domain,setDomain]=useState(''); const [results,setResults]=useState([]); const [selected,setSelected]=useState(null); const [loading,setLoading]=useState(false); const [error,setError]=useState(''); const [round,setRound]=useState(0); const [history,setHistory]=useState([]); const [tab,setTab]=useState('all'); const [busyDownload,setBusyDownload]=useState(false); const [siteStatus,setSiteStatus]=useState('');
  const simpleMatches = useMemo(()=>{
    if(!brand.trim()) return [];
    const q=clean(brand);
@@ -35,6 +35,7 @@ function App(){
      // Quando o usuário informa o site, consultamos a própria página para localizar SVGs oficiais.
      let officialSiteResults=[];
      let hostname="";
+     setSiteStatus(domain.trim()?'Consultando o site informado…':'');
      if(domain.trim()){
        let siteUrl;
        try { siteUrl=new URL(/^https?:\\/\\//i.test(domain.trim())?domain.trim():`https://${domain.trim()}`); }
@@ -43,8 +44,8 @@ function App(){
        try {
          const siteResponse=await fetch(`/api/site-logos?url=${encodeURIComponent(siteUrl.href)}`);
          const siteData=await siteResponse.json();
-         if(siteResponse.ok) officialSiteResults=(siteData.results||[]).map((item,i)=>({...item,id:item.id||`official-${i}`,kind:"SVG do site informado"}));
-       } catch(e) { console.warn("Não foi possível consultar os logos do site:",e); }
+         if(siteResponse.ok) { officialSiteResults=(siteData.results||[]).map((item,i)=>({...item,id:item.id||`official-${i}`,kind:"SVG do site informado"})); setSiteStatus(officialSiteResults.length?`${officialSiteResults.length} SVG(s) encontrado(s) diretamente em ${hostname}.`:`O site ${hostname} foi consultado, mas nenhum SVG de logo foi identificado no HTML ou nos estilos.`); } else { setSiteStatus(siteData.error||`Não foi possível consultar ${hostname}.`); }
+       } catch(e) { console.warn("Não foi possível consultar os logos do site:",e); setSiteStatus(`Falha ao consultar ${hostname}. A busca externa continuará.`); }
      }
      // Wikimedia Commons recebe consultas simples; o domínio também entra como termo de busca.
      const baseQueries=hostname
@@ -90,7 +91,7 @@ function App(){
   {tab==='history'?<section className="content"><div className="section-title"><div><h2>Pesquisas recentes</h2><p>Marcas pesquisadas nesta sessão.</p></div><button className="ghost" onClick={()=>setTab('all')}>Voltar à busca</button></div>{history.length?history.map((h,i)=><div className="history-row" key={i}><div><b>{h.name}</b><small>{h.domain||'Sem domínio'} · {h.at}</small></div><span>{h.count} resultados</span><button className="ghost" onClick={()=>{setBrand(h.name);setDomain(h.domain);setTab('all');}}>Pesquisar novamente</button></div>):<div className="empty">Nenhuma pesquisa nesta sessão.</div>}</section>:<section className="content">
    <div className="intro"><div><div className="kicker">PESQUISA INTELIGENTE DE MARCAS</div><h2>Encontre o logo certo.<br/><em>Exporte em vetor.</em></h2><p>Pesquise uma marca, confira diferentes versões e gere arquivos SVG preto e branco prontos para usar.</p></div><div className="intro-art"><div className="art-card card-back">SVG</div><div className="art-card card-front"><span>BRAND</span><strong>LOGO</strong><small>VECTOR FILE</small></div></div></div>
    <div className="search-panel"><div className="panel-heading"><div><span className="step">01</span><b>Pesquisar marca</b></div><span className="muted">Nome obrigatório · domínio opcional</span></div><div className="fields"><label className="field"><span>Nome da marca</span><div className="input-wrap"><Search size={18}/><input value={brand} onChange={e=>setBrand(e.target.value)} onKeyDown={e=>e.key==='Enter'&&search()} placeholder="Ex.: Specialized, Trek, Shimano..."/></div></label><label className="field"><span>Site oficial (opcional)</span><div className="input-wrap"><Globe size={18}/><input value={domain} onChange={e=>setDomain(e.target.value)} onKeyDown={e=>e.key==='Enter'&&search()} placeholder="Ex.: specialized.com"/></div></label><button className="search-btn" onClick={()=>search(false)} disabled={loading}>{loading?<span className="spinner"/>:<Search size={18}/>} Buscar logos</button></div><div className="search-foot"><span><Check size={14}/> Resultados SVG vetoriais</span><span><Check size={14}/> Busca alternativa disponível</span><span><Check size={14}/> Sem raster disfarçado de SVG</span></div></div>
-   {error&&<div className="alert"><AlertCircle size={17}/>{error}</div>}
+   {siteStatus&&<div className="alert"><Globe size={17}/>{siteStatus}</div>}{error&&<div className="alert"><AlertCircle size={17}/>{error}</div>}
    {(results.length>0||loading)&&<div className="results-section"><div className="section-title"><div><span className="step">02</span><h2>Resultados encontrados</h2><p>{results.length} opções vetoriais · selecione para visualizar</p></div><button className="outline-btn" onClick={()=>search(true)} disabled={loading}><RefreshCw size={16}/> Nova busca</button></div>
     {loading?<div className="loading"><span className="spinner dark"/> Pesquisando em fontes vetoriais...</div>:<div className="result-grid">{results.map(item=><button className={`result-card ${selected?.id===item.id?'chosen':''}`} key={item.id} onClick={()=>choose(item)}><div className="logo-preview"><img src={item.svg?`data:image/svg+xml,${encodeURIComponent(item.svg)}`:item.url} alt={item.title} onError={e=>e.currentTarget.style.opacity=.2}/></div><div className="result-info"><b title={item.title}>{item.title}</b><small>{item.source} · {item.kind}</small></div>{selected?.id===item.id?<span className="selected-check"><Check size={14}/></span>:<span className="select-arrow">↗</span>}</button>)}</div>}
    </div>}
