@@ -60,7 +60,7 @@ export default async function handler(req, res) {
     }
     // Fetch external stylesheets too: several storefronts set their logo as a CSS background.
     const stylesheetUrls = [];
-    for (const tag of tags.filter(t => /^<link\\b/i.test(t))) {
+    for (const tag of tags.filter(t => /^<link\b/i.test(t))) {
       const a = attrsOf(tag);
       if ((a.rel || "").toLowerCase().includes("stylesheet") && a.href) {
         const u = absoluteUrl(a.href, finalUrl);
@@ -74,8 +74,8 @@ export default async function handler(req, res) {
       } catch { return ""; }
     }));
     // CSS background images, inline styles, Shopify theme JSON and escaped asset URLs.
-    const cssAndJson = [...(html.matchAll(/(?:url\\(["']?)([^"'\\)]+)|["']([^"']+\\.(?:svg)(?:\\?[^"']*)?)["']/gi))];
-    for (const css of stylesheets) cssAndJson.push(...css.matchAll(/(?:url\\(["']?)([^"'\\)]+)|["']([^"']+\\.(?:svg)(?:\\?[^"']*)?)["']/gi));
+    const cssAndJson = [...(html.matchAll(/(?:url\(["']?)([^"'\)]+)|["']([^"']+\.(?:svg)(?:\?[^"']*)?)["']/gi))];
+    for (const css of stylesheets) cssAndJson.push(...css.matchAll(/(?:url\(["']?)([^"'\)]+)|["']([^"']+\.(?:svg)(?:\?[^"']*)?)["']/gi));
     for (const m of cssAndJson) {
       const raw = decodeHtml(m[1] || m[2] || "");
       if (/(logo|brand|wordmark)/i.test(raw) || /\.svg(?:[?#]|$)/i.test(raw)) addCandidate(candidates,raw,raw,finalUrl);
