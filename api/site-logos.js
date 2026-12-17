@@ -133,7 +133,7 @@ export default async function handler(req, res) {
     }
     // WordPress e alguns CMSs publicam o logo em arquivos SVG cujo nome não contém "logo".
     // Detecta nomes comuns de variações horizontais/monocromáticas em URLs de mídia.
-    const mediaSvgUrls=[...html.matchAll(/(?:https?:)?\/\/[^"'<>\\s]+\.svg(?:\?[^"'<>\\s]*)?|(?:\/[^"'<>\\s]+)+\.svg(?:\?[^"'<>\\s]*)?/gi)];
+    const mediaSvgUrls=[...html.matchAll(/(?:https?:)?\/\/[^"'<> ]+\.svg(?:\?[^"'<> ]*)?|(?:\/[^"'<> ]+)+\.svg(?:\?[^"'<> ]*)?/gi)];
     for(const m of mediaSvgUrls){
       const raw=decodeHtml(m[0]);
       if(/(?:horizontal|rgb|branca|branco|preta|preto|marca|brand|wordmark)/i.test(raw)){
