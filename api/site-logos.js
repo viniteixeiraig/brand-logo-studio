@@ -23,7 +23,8 @@ function addCandidate(list, raw, descriptor, pageUrl) {
   if (!url) return;
   const isSvg = /\.svg(?:[?#]|$)/i.test(url) || /\.svg(?:[?#]|$)/i.test(decodeHtml(raw));
   const looksLikeLogo = /(logo|brand|wordmark|site.?identity|header.?logo)/i.test(descriptor || "");
-  if (!isSvg && !looksLikeLogo) return;
+  const looksLikePaymentOrPartner = /(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|american.?express|payment|checkout|partner|social|instagram|facebook|tiktok|youtube)/i.test(descriptor || "") || /(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|payment|checkout|partner|social)/i.test(url);
+  if (!isSvg || !looksLikeLogo || looksLikePaymentOrPartner) return;
   list.push({ url, descriptor: descriptor || "", isSvg });
 }
 export default async function handler(req, res) {
@@ -44,9 +45,11 @@ export default async function handler(req, res) {
     const html = (await page.text()).slice(0, 4_000_000);
     const candidates = [];
     // SVGs inline: capture only when their surrounding markup identifies a brand/logo element.
-    for (const match of html.matchAll(/<([\w-]+)\b([^>]*(?:logo|brand|wordmark)[^>]*)>[\s\S]{0,12000}?<svg\b[\s\S]*?<\/svg>/gi)) {
+    for (const match of html.matchAll(/<([\w-]+)\b([^>]*(?:logo|brand|wordmark)[^>]*)>[\s\S]{0,5000}?<svg\b[\s\S]*?<\/svg>/gi)) {
+      const descriptor = match[2] || "";
+      if (/(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|payment|checkout|partner|social)/i.test(descriptor)) continue;
       const svgMatch = match[0].match(/<svg\b[\s\S]*?<\/svg>/i);
-      if (svgMatch) candidates.push({ inlineSvg: svgMatch[0], descriptor: match[2] || "Logo SVG incorporado" });
+      if (svgMatch) candidates.push({ inlineSvg: svgMatch[0], descriptor });
     }
     // HTML image, source, link, meta and other tags, including lazy-loading attributes.
     const tags = html.match(/<(?:img|source|link|meta|image)\b[^>]*>/gi) || [];
@@ -78,7 +81,7 @@ export default async function handler(req, res) {
     for (const css of stylesheets) cssAndJson.push(...css.matchAll(/(?:url\(["']?)([^"'\)]+)|["']([^"']+\.(?:svg)(?:\?[^"']*)?)["']/gi));
     for (const m of cssAndJson) {
       const raw = decodeHtml(m[1] || m[2] || "");
-      if (/(logo|brand|wordmark)/i.test(raw) || /\.svg(?:[?#]|$)/i.test(raw)) addCandidate(candidates,raw,raw,finalUrl);
+      if (/(logo|brand|wordmark)/i.test(raw) && !/(visa|mastercard|apple.?pay|google.?pay|paypal|klarna|amex|payment|checkout|partner|social)/i.test(raw)) addCandidate(candidates,raw,raw,finalUrl);
     }
     const uniqueInline = [...new Map(candidates.filter(x=>x.inlineSvg).map((x,i)=>[x.inlineSvg,{...x,id:"inline-"+i}])).values()];
     const uniqueUrls = [...new Map(candidates.filter(x=>x.url).map(x=>[x.url,x])).values()].slice(0,80);
